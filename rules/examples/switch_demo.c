@@ -9,6 +9,10 @@
 //
 // A program takes a button over by returning 1 for that button's PRESS event. From then
 // on the firmware does nothing of its own for that gesture.
+//
+// This one tells click, double click and hold apart, so it acts on the click, which is
+// reported when the finger lifts. A button with one job should act on H2_EV_PRESS instead
+// and react as it goes down (see switch_room.c, bedroom.c, living_room.c).
 #include "../h2_rules.h"
 
 #define GROUP 1

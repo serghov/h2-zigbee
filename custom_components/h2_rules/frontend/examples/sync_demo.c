@@ -11,6 +11,8 @@
 #define VAR_ANY_ON  0                  // public: 1 while at least one lamp is on
 #define VAR_ON_MASK 1                  // private: bit n = lamp n is on
 
+H2_PANEL_VAR(VAR_ANY_ON, "Any lamp on", "no|yes")
+
 H2_INLINE void show(void)
 {
   long any = var_get(VAR_ON_MASK) != 0;

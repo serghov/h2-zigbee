@@ -4,6 +4,7 @@
 //   upper button   Day: full brightness, cool. Again while in Day: off.
 //   lower button   Night: 60 %, warm. Again while in Night: off.
 //   The other button while the bulbs are on switches mode.
+//   Buttons act as they go down.
 //   upper LED purple in Day, lower LED purple in Night, both dark when off.
 //
 // The mode follows the bulbs: if something else turns them off, on, or changes their
@@ -63,8 +64,12 @@ H2_INLINE void set_mode(long mode)
 
 H2_INLINE void command(long mode)
 {
-  if (mode == MODE_DAY || mode == MODE_NIGHT) lights_on(GROUP, MODES[mode].level, MODES[mode].mireds);
-  else                                        lights_off(GROUP);
+  if (mode == MODE_DAY || mode == MODE_NIGHT) {
+    lights_on(GROUP, MODES[mode].level, MODES[mode].mireds);
+  } else {
+    lights_off(GROUP);
+    var_set(VAR_ON_MASK, 0);          // do not wait for every bulb to report "off"
+  }
 }
 
 H2_INLINE long mode_of_colour(void)
@@ -78,6 +83,7 @@ int on_event(struct h2_event *ev)
   if (ev->type == H2_EV_BOOT) {
     relay_set(0, H2_ON);              // the bulbs need mains
     var_public(1 << VAR_MODE);
+    press_times(0, 100);              // hold time unchanged, double-click window 100 ms
     sync_start(GROUP, 1);
     prompt_colour_reports();
     timer_start(TIMER_HOURLY, HOUR_MS);
@@ -96,8 +102,11 @@ int on_event(struct h2_event *ev)
   if (news == 3) return 1;                         // a new bulb: its state follows
   if (news) {
     long mode = var_get(VAR_MODE);
+    // From off, only a bulb reported coming on raises the mode: an "off" report while the
+    // others have yet to send theirs must not.
+    long came_on = (news == 1 && ev->type == H2_EV_REPORT && ev->value);
     if (!sync_any_on(VAR_ON_MASK))                 set_mode(MODE_OFF);
-    else if (news == 2 || mode == MODE_OFF)        set_mode(mode_of_colour());
+    else if (mode ? news == 2 : came_on)           set_mode(mode_of_colour());
     return 1;
   }
 
@@ -111,7 +120,10 @@ int on_event(struct h2_event *ev)
   }
 
   if (ev->source != UPPER && ev->source != LOWER) return 0;
-  if (ev->type != H2_EV_SINGLE) return 1;          // ours: the firmware must not switch the relay
+  // Ours whatever the gesture: the firmware must not switch the relay. Act the moment the
+  // button goes down (PRESS), not when it comes up. A second tap within 100 ms of the first
+  // release is only reported when it is released (DOUBLE); it counts too.
+  if (ev->type != H2_EV_PRESS && ev->type != H2_EV_DOUBLE) return 1;
 
   long wanted = (ev->source == UPPER) ? MODE_DAY : MODE_NIGHT;
   long mode = (var_get(VAR_MODE) == wanted) ? MODE_OFF : wanted;

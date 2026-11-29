@@ -4,10 +4,17 @@
 //                       Set it from the hub, or click the button to step through it.
 //   trigger n           flashes the LED purple and counts in variable 1 (public, read it
 //                       from the hub).
+//
+// The H2_PANEL lines put both variables and a button for the trigger on the Live tab of
+// the Home Assistant panel.
 #include "../h2_rules.h"
 
 #define VAR_MODE      0
 #define VAR_TRIGGERS  1
+
+H2_PANEL_VAR(VAR_MODE, "LED mode", "automatic|red|blue")
+H2_PANEL_VAR(VAR_TRIGGERS, "Triggers received", "")
+H2_PANEL_ACTION(1, "Flash the LED")
 
 H2_INLINE void show(long mode)
 {
