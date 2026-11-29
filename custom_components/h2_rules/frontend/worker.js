@@ -39,16 +39,51 @@ async function compile({ id, source }) {
   const flags = [...BASE_FLAGS, ...H2_FLAGS];
   const files = { "main.c": source };
   const obj = await runClang(module, sysTree, [...flags, "-c", "/work/main.c", "-o", "/work/main.o"], files);
-  let asm = null, h2 = null;
+  let asm = null, h2 = null, lines = null;
   if (obj.code === 0) {
     h2 = checkH2(obj.files["main.o"]);
     asm = await runClang(module, sysTree, [...flags, "-S", "/work/main.c", "-o", "/work/main.s"], files);
+    if (h2.ok) {
+      // Which source line each instruction comes from: a second listing with line
+      // information. Debug information does not change the code; if the instruction count
+      // differs all the same, there is no map.
+      const dbg = await runClang(module, sysTree, [...flags, "-g", "-S", "/work/main.c", "-o", "/work/main.s"], files);
+      if (dbg.code === 0 && dbg.files["main.s"]) {
+        lines = lineMap(decode(dbg.files["main.s"]));
+        if (lines.length !== h2.insns) lines = null;
+      }
+    }
   }
   post("result", {
-    id, h2, code: obj.code, log: obj.stderr + obj.stdout,
+    id, h2, lines, code: obj.code, log: obj.stderr + obj.stdout,
     asm: asm && asm.files["main.s"] ? decode(asm.files["main.s"]) : null,
     ms: Math.round(obj.ms.run),
   });
+}
+
+// From an assembly listing made with -g: for every instruction slot of the program,
+// { file, line, main }: where it comes from, and the last line of the program's own file
+// seen before it (for code that was pulled in from a library header).
+function lineMap(asm) {
+  const files = {}, out = [];
+  let cur = null, main = 0;
+  for (const raw of asm.split("\n")) {
+    const t = raw.trim();
+    if (t.startsWith(".section")) break;                 // the code comes first; data and debug sections follow
+    let m = t.match(/^\.file\s+(\d+)\s+"([^"]*)"(?:\s+"([^"]*)")?/);
+    if (m) { files[m[1]] = (m[3] || m[2]).replace(/^.*\//, ""); continue; }
+    m = t.match(/^\.loc\s+(\d+)\s+(\d+)/);
+    if (m) {
+      cur = { file: files[m[1]] || "?", line: +m[2] };
+      if (m[1] === "0" || cur.file === "main.c") { cur.file = "main.c"; if (cur.line) main = cur.line; }
+      continue;
+    }
+    if (!t || t.startsWith(".") || t.startsWith("#") || /^[\w.$]+:/.test(t)) continue;
+    const slot = { file: cur ? cur.file : "?", line: cur ? cur.line : 0, main };
+    out.push(slot);
+    if (/\sll(\s|$)/.test(t)) out.push(slot);          // a 64-bit load takes two slots
+  }
+  return out;
 }
 
 self.onmessage = async ({ data }) => {

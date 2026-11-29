@@ -132,6 +132,24 @@ H2_FN(13, long, max_clicks,   long button, long clicks, long wait);
 // hold time also applies to the long press that starts joining while off the network.
 H2_FN(19, long, press_times,  long hold_ms, long double_ms);
 
+// ---- for the Home Assistant panel ----------------------------------------------------------
+// These say what the panel shows for a program besides its source. They compile to
+// nothing: the panel reads them from the source text. Write them at file level, without a
+// semicolon, one per line.
+//
+//   H2_PANEL_VAR(index, "Label", "names")
+//       A public variable (declare it with var_public as well). "names" gives its values
+//       names, separated by | and counted from 0: "off|half|full". With "" the panel shows
+//       the number. The panel shows the value and can write it (H2_EV_VAR in the program).
+//   H2_PANEL_ACTION(number, "Label")
+//       A button. Pressing it raises H2_EV_TRIGGER with this number (ev->value) in the
+//       program. Remember that radio messages sent for a trigger, and by timers started
+//       for one, come from the small allowance (4, then one per 2.5 s).
+//
+// index and number may be a number or a name given a number with #define in the same file.
+#define H2_PANEL_VAR(index, label, names)
+#define H2_PANEL_ACTION(number, label)
+
 int on_event(struct h2_event *ev);
 
 #endif // H2_RULES_H

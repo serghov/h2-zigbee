@@ -46,6 +46,8 @@ H2_INLINE void prompt_colour_reports(void)
   var_set(VAR_HOURS, 0);
 }
 
+H2_PANEL_VAR(VAR_MODE, "Mode", "off|Day|Night")
+
 // red + blue = purple
 H2_INLINE void show(long mode)
 {

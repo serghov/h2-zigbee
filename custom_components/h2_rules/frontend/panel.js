@@ -5,7 +5,7 @@
 // switch goes through it (zha.js), and sources are kept by the integration (store.py).
 import { createEditor } from "./vendor/editor.js";
 import { H2_MAX_BYTES } from "./h2.js";
-import { Switch, listSwitches, crc16, toHex, RESULTS, FAULTS } from "./zha.js";
+import { Switch, listSwitches, crc16, toHex, ATTR, RESULTS, FAULTS } from "./zha.js";
 import { disassemble, helperNames } from "./disasm.js";
 
 const BASE = new URL(".", import.meta.url);
@@ -59,6 +59,15 @@ button.primary { background: var(--accent); color: var(--accent-text); border-co
 pre { margin: 0; padding: 12px 16px; overflow: auto; height: 100%; font: 12.5px/1.5 var(--mono); white-space: pre; tab-size: 8; }
 pre.wrap { white-space: pre-wrap; }
 pre .e { color: var(--err); font-weight: 600; } pre .w { color: var(--warn); font-weight: 600; } pre .dim { color: var(--muted); }
+.live { padding: 12px 16px; overflow: auto; height: 100%; font-size: 14px; }
+.live h3 { font-size: 12.5px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); margin: 14px 0 6px; font-weight: 600; }
+.live h3:first-child { margin-top: 0; }
+.live .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.live .row .name { flex: 1 1 160px; }
+.live .row .val { font-family: var(--mono); min-width: 5em; }
+.live .row input { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; width: 7em; min-height: 38px; }
+.live .note { color: var(--muted); font-size: 13px; margin: 6px 0; }
+.live a, .state a { color: var(--accent); cursor: pointer; text-decoration: underline; }
 .foot { grid-area: foot; padding: 6px 16px; font-size: 13px; color: var(--muted); background: var(--panel);
   border-top: 1px solid var(--border); display: flex; gap: 12px; align-items: center; min-height: 34px; }
 .foot .msg.ok { color: var(--ok); } .foot .msg.err { color: var(--err); }
@@ -76,10 +85,10 @@ pre .e { color: var(--err); font-weight: 600; } pre .w { color: var(--warn); fon
     grid-template-areas: "bar" "state" "tabs" "main" "foot"; }
   .out { display: contents; }
   .tabs { grid-area: tabs; background: var(--panel); }
-  .out pre { grid-area: main; background: var(--panel); }
+  .out pre, .out .live { grid-area: main; background: var(--panel); }
   .src { grid-area: main; border-right: none; display: none; }
   h2-rules-panel[data-tab="src"] .src { display: block; }
-  h2-rules-panel[data-tab="src"] .out pre { display: none; }
+  h2-rules-panel[data-tab="src"] .out pre, h2-rules-panel[data-tab="src"] .out .live { display: none; }
   .tabs .src-tab { display: block; }
   .menu-btn { display: inline-block; }
   .bar { padding: 8px 10px; }
@@ -118,8 +127,10 @@ const TEMPLATE = `
     <button role="tab" data-tab="log">Messages</button>
     <button role="tab" data-tab="asm">Assembly</button>
     <button role="tab" data-tab="dev">On the switch</button>
+    <button role="tab" data-tab="live">Live</button>
   </div>
   <pre data-id="pane" class="wrap"></pre>
+  <div data-id="live" class="live" hidden></div>
 </div>
 <div class="foot"><span class="msg" data-id="msg">Loading the compiler…</span><span class="spacer" style="flex:1"></span><span class="progress" data-id="progress"><i></i></span></div>
 `;
@@ -150,6 +161,10 @@ class H2RulesPanel extends HTMLElement {
       wrap: matchMedia("(max-width: 760px)").matches,
     });
     this.addEventListener("click", (e) => {
+      const link = e.target.closest("a[data-line]");
+      if (link) return this.gotoLine(+link.dataset.line);
+      const live = e.target.closest("button[data-set], button[data-trigger]");
+      if (live) return this.liveClick(live);
       const b = e.target.closest("button");
       if (!b) { this.querySelector(".more").classList.remove("open"); return; }
       if (b.dataset.tab) return this.setTab(b.dataset.tab);
@@ -158,6 +173,9 @@ class H2RulesPanel extends HTMLElement {
       if (b.dataset.act) this.act(b.dataset.act);
     });
     this.$("switch").addEventListener("change", (e) => this.selectSwitch(e.target.value));
+    this.$("live").addEventListener("change", (e) => { if (e.target.matches("select[data-var]")) this.setVar(+e.target.dataset.var, +e.target.value); });
+    this.liveValues = {};
+    setInterval(() => this.pollLive(), 3000);
     this.setTab(this.tab);
     this.startWorker();
     fetch(new URL("sysroot.json", BASE)).then((r) => r.json())
@@ -232,7 +250,7 @@ class H2RulesPanel extends HTMLElement {
       this.say(m.code === 0 ? "The rule checks failed" : "Compilation failed", "err");
       return null;
     }
-    this.compiled = { source, image: h2.blob };
+    this.compiled = { source, image: h2.blob, lines: m.lines };
     if (this.tab !== "src") this.setTab(/warning:/.test(m.log) ? "log" : this.tab);
     else this.renderPane();
     this.say(`Compiled in ${m.ms} ms: ${h2.blob.length} bytes`, "ok");
@@ -274,7 +292,7 @@ class H2RulesPanel extends HTMLElement {
     try { localStorage.setItem(LAST_KEY, ieee); } catch {}
     this.sw = new Switch(this._hass, ieee);
     this.info = this.switches.find((s) => s.ieee === ieee);
-    this.status = null; this.compiled = null; this.devImage = null;
+    this.status = null; this.compiled = null; this.devImage = null; this.liveValues = {}; this._liveHtml = null;
     this.panes.dev = "Use More → Read program from switch to see what the switch is running.";
     this.$("state").textContent = "Reading the switch…";
     try {
@@ -302,6 +320,128 @@ class H2RulesPanel extends HTMLElement {
     }
     this.renderState();
     this.renderButtons();
+    this.renderLive();
+    // The switch reports a fault and runs what the saved source builds: compile it quietly
+    // so the fault can be shown on its line.
+    const st = this.status, meta = this.saved.meta || {};
+    if (st && st.program && st.faults && st.faults.count && this.ready && !this.dirty && !this.mapFor(st.program.crc)
+        && meta.crc === st.program.crc && this.saved.source !== null && this.editor.value === this.saved.source) {
+      await this.compile();
+      this.renderState();
+    }
+  }
+
+  // The instruction-to-line map of the last compile, if that compile is the program with
+  // this checksum.
+  mapFor(crc) {
+    const c = this.compiled;
+    return c && c.lines && crc16(c.image) === crc ? c.lines : null;
+  }
+  // "line 148" or "lib/sync.h line 40, used around line 212", as a link where possible.
+  where(pc, crc) {
+    const map = this.mapFor(crc), at = map && map[pc];
+    if (!at) return "";
+    const line = at.file === "main.c" ? at.line || at.main : at.main;
+    const text = at.file === "main.c" ? `line ${line}` : `${esc(at.file)} line ${at.line}, used around line ${line}`;
+    return line ? ` (<a data-line="${line}">${text}</a>)` : ` (${text})`;
+  }
+  gotoLine(n) {
+    const view = this.editor.view, doc = view.state.doc;
+    if (n < 1 || n > doc.lines) return;
+    this.editor.setDiagnostics([{ line: n, col: 1, severity: "error", message: "The fault was here" }]);
+    view.dispatch({ selection: { anchor: doc.line(n).from }, scrollIntoView: true });
+    if (matchMedia("(max-width: 760px)").matches) this.setTab("src");
+    view.focus();
+  }
+
+  // ---------- live: variables and actions the source declares ----------
+  // H2_PANEL_VAR(index, "Label", "a|b|c") and H2_PANEL_ACTION(number, "Label") in the
+  // source; index and number may be names given a number with #define.
+  declarations() {
+    const src = this.editor.value.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+    const num = (tok) => {
+      if (/^\d+$/.test(tok)) return +tok;
+      const m = src.match(new RegExp(`^[ \\t]*#[ \\t]*define[ \\t]+${tok}[ \\t]+\\(?[ \\t]*(\\d+)[ \\t]*\\)?[ \\t]*$`, "m"));
+      return m ? +m[1] : null;
+    };
+    const vars = [], actions = [];
+    for (const m of src.matchAll(/^[ \t]*H2_PANEL_VAR\(\s*(\w+)\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*\)/gm)) {
+      const index = num(m[1]);
+      if (index !== null && index < 16) vars.push({ index, label: m[2], names: m[3] ? m[3].split("|") : [] });
+    }
+    for (const m of src.matchAll(/^[ \t]*H2_PANEL_ACTION\(\s*(\w+)\s*,\s*"([^"]*)"\s*\)/gm)) {
+      const number = num(m[1]);
+      if (number !== null) actions.push({ number, label: m[2] });
+    }
+    return { vars, actions };
+  }
+
+  renderLive() {
+    const el = this.$("live");
+    if (!el) return;
+    const { vars, actions } = this.declarations();
+    const st = this.status;
+    const stale = st && st.program && !(this.compiled && crc16(this.compiled.image) === st.program.crc)
+      && !((this.saved.meta || {}).crc === st.program.crc && !this.dirty);
+    let h = "";
+    if (!st || !st.program) h += '<p class="note">The switch runs no rule program.</p>';
+    else if (stale) h += '<p class="note">The switch runs a different program than this source, so these may not fit it.</p>';
+    h += "<h3>Variables</h3>";
+    if (!vars.length) h += '<p class="note">None declared. A line like <code>H2_PANEL_VAR(0, "Mode", "off|Day|Night")</code> in the source shows a public variable here.</p>';
+    for (const v of vars) {
+      const val = this.liveValues[v.index];
+      const shown = val === undefined ? "…" : val === null ? "not readable" : v.names[val] !== undefined ? `${esc(v.names[val])} (${val})` : String(val);
+      const control = v.names.length
+        ? `<select data-var="${v.index}" aria-label="Set ${esc(v.label)}">${v.names.map((n, i) => `<option value="${i}"${i === val ? " selected" : ""}>${esc(n)}</option>`).join("")}${v.names[val] === undefined && val != null ? `<option selected value="${val}">${val}</option>` : ""}</select>`
+        : `<input type="number" data-input="${v.index}" value="${val ?? 0}" aria-label="Value for ${esc(v.label)}"><button data-set="${v.index}">Set</button>`;
+      h += `<div class="row"><span class="name">${esc(v.label)}</span><span class="val">${shown}</span>${control}</div>`;
+    }
+    if (vars.some((v) => this.liveValues[v.index] === null)) h += '<p class="note">"Not readable" means the program on the switch has not made that variable public (var_public).</p>';
+    h += "<h3>Actions</h3>";
+    if (!actions.length) h += '<p class="note">None declared. <code>H2_PANEL_ACTION(1, "Teach scenes")</code> puts a button here that raises H2_EV_TRIGGER with that number.</p>';
+    else h += `<div class="row">${actions.map((a) => `<button data-trigger="${a.number}">${esc(a.label)}</button>`).join("")}</div>`;
+    if (st && st.faults && st.faults.count) {
+      h += `<h3>Faults</h3><p>${st.faults.count} since the switch started. Last: ${esc(FAULTS[st.faults.code] || "code " + st.faults.code)} at instruction ${st.faults.at}${this.where(st.faults.at, st.program ? st.program.crc : -1)}.</p>`;
+    }
+    // Do not rebuild under the user's fingers: only when something changed.
+    const typing = el.contains(document.activeElement) && document.activeElement.matches("input, select");
+    if (h !== this._liveHtml && !typing) { el.innerHTML = h; this._liveHtml = h; }
+  }
+
+  async pollLive() {
+    if (this.tab !== "live" || this.busy || this._polling || !this.sw || document.visibilityState !== "visible") return;
+    const sw = this.sw;
+    this._polling = true;
+    try {
+      for (const v of this.declarations().vars) {
+        const raw = await sw.readRaw(ATTR.VAR0 + v.index);
+        if (sw !== this.sw) return;
+        this.liveValues[v.index] = raw === null || !Number.isFinite(Number(raw)) ? null : Number(raw);
+      }
+      this.renderLive();
+    } catch {} finally { this._polling = false; }
+  }
+
+  async setVar(index, value) {
+    try {
+      await this.sw.write(ATTR.VAR0 + index, value);
+      this.say(`Variable ${index} set to ${value}`, "ok");
+    } catch (e) { this.say("Could not write the variable: " + (e.message || e.code || e), "err"); }
+    delete this.liveValues[index];
+    this._liveHtml = null;
+    await this.pollLive();
+  }
+
+  async liveClick(b) {
+    if (b.dataset.set !== undefined) {
+      const input = this.querySelector(`input[data-input="${b.dataset.set}"]`);
+      b.blur(); input.blur();
+      return this.setVar(+b.dataset.set, Math.trunc(+input.value) || 0);
+    }
+    try {
+      await this.sw.write(0xFFB0, +b.dataset.trigger);
+      this.say(`"${b.textContent}" sent to the switch`, "ok");
+    } catch (e) { this.say("Could not send it: " + (e.message || e.code || e), "err"); }
   }
 
   setSource(text) {
@@ -365,7 +505,14 @@ class H2RulesPanel extends HTMLElement {
     } catch (e) {
       if (e.status) this.status = e.status;
       this.renderState();
-      throw new Error("The switch did not take the program: " + e.message);
+      let where = "";
+      const at = e.status && e.status.lastResult === 3 && this.compiled && this.compiled.lines && this.compiled.lines[e.status.lastValue];
+      if (at) {
+        const line = at.file === "main.c" ? at.line || at.main : at.main;
+        where = at.file === "main.c" ? `, line ${line}` : `, ${at.file} line ${at.line}, used around line ${line}`;
+        if (line) this.gotoLine(line);
+      }
+      throw new Error("The switch did not take the program: " + e.message + where);
     }
     this.status = st;
     const now = new Date().toISOString();
@@ -418,10 +565,13 @@ class H2RulesPanel extends HTMLElement {
     this.tab = tab;
     this.dataset.tab = tab;
     for (const b of this.querySelectorAll(".tabs [role=tab]")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
+    this.$("pane").hidden = tab === "live";
+    this.$("live").hidden = tab !== "live";
+    if (tab === "live") { this._liveHtml = null; this.renderLive(); this.pollLive(); }
     this.renderPane();
   }
   renderPane() {
-    if (this.tab === "src") return;
+    if (this.tab === "src" || this.tab === "live") return;
     const pane = this.$("pane");
     pane.classList.toggle("wrap", this.tab === "log");
     pane.innerHTML = this.panes[this.tab] || '<span class="dim">Compile to see the assembly.</span>';
@@ -457,7 +607,7 @@ class H2RulesPanel extends HTMLElement {
       }
     }
     if (this.dirty) parts.push("Source not saved");
-    if (st.faults && st.faults.count) parts.push(`<span class="err">${st.faults.count} fault${st.faults.count > 1 ? "s" : ""}; last: ${esc(FAULTS[st.faults.code] || "code " + st.faults.code)} at instruction ${st.faults.at}</span>`);
+    if (st.faults && st.faults.count) parts.push(`<span class="err">${st.faults.count} fault${st.faults.count > 1 ? "s" : ""}; last: ${esc(FAULTS[st.faults.code] || "code " + st.faults.code)} at instruction ${st.faults.at}</span>${this.where(st.faults.at, st.program ? st.program.crc : -1)}`);
     if (st.lastResult) parts.push(`<span class="warn">Last load: ${esc(RESULTS[st.lastResult] || st.lastResult)}</span>`);
     if (st.storeBytes) parts.push(`Settings store: ${st.storeBytes.toLocaleString()} of 18,000 bytes`);
     if (st.dropped) parts.push(`${st.dropped} messages or events dropped by limits`);

@@ -17,8 +17,9 @@
 // The bulbs keep half and full as scenes 1 and 2 of the group, so a press is one message
 // and each bulb changes brightness and colour in one step. The scenes have to be taught
 // once, and again after a bulb is replaced or the values below change: hold the smart
-// section's bottom button for 5 seconds. Its LED goes red, the lights step through half
-// and full for about five seconds, and go off.
+// section's bottom button for 5 seconds, or press "Teach scenes" in the Home Assistant
+// panel. The button's LED goes red, the lights step through half and full (about 6 s from
+// the button, about half a minute from the panel) and return to where they were.
 //
 // The levels are public variables 0 (wired) and 1 (smart): 0 off, 1 half, 2 full. The hub
 // can read them, and writing one sets that section. The smart level follows what the
@@ -43,6 +44,10 @@
 
 #define MASTER         1                // relay 2: the first half of the wired section
 #define SECOND         0                // relay 1: the other half, only lit with the master
+
+H2_PANEL_VAR(VAR_WIRED, "Wired section", "off|half|full")
+H2_PANEL_VAR(VAR_SMART, "Smart section", "off|half|full")
+H2_PANEL_ACTION(ACTION_TEACH, "Teach scenes")
 
 static const struct { u8 level; u16 mireds; } SMART[] = {
   [1] = { PERCENT(60),  KELVIN(2200) },
@@ -91,6 +96,9 @@ static const struct { u8 level; u16 mireds; } SMART[] = {
 #define TEACH_HOLD_MS  5000
 #define TEACH_STEP_MS  500
 #define VAR_TEACH      6
+#define VAR_TEACH_MS   10               // time between teaching steps
+#define TEACH_HUB_MS   2600
+#define ACTION_TEACH   1                // trigger number: teach the scenes
 
 
 // led_set(led, red, blue), each 0..255.
@@ -189,36 +197,43 @@ static __attribute__((noinline)) void smart_set(long level)
   timer_start(TIMER_SETTLE, SETTLE_MS);
 }
 
-// One step of teaching, half a second apart. For each scene: bring the lamps there, send
-// the colour and the "on" a second time, then have them keep it, twice. Nothing else is
-// sent in the same step as "keep": a plug that got the final "off" first kept that.
+// One step of teaching: one message per step, because messages sent right behind each
+// other get lost now and then. For each scene: brightness, on, the colour twice (a bulb
+// that was just coming on can drop the first), then "keep this as the scene" twice.
+// Steps are half a second apart when a button started it. Started from the hub they are
+// 2.6 s apart: messages caused by the hub come from an allowance that refills that slowly.
 static __attribute__((noinline)) void teach_step(void)
 {
   long step = var_get(VAR_TEACH);
-  if (step == 1) {                      // held long enough: start
+  if (step == 1) {                      // start
     var_set(VAR_SETTLING, 2);
     timer_stop(TIMER_SETTLE);
     led_set(SMART_BOTTOM, 255, 0);
     step = 2;
   }
-  long part = (step - 2) & 3;           // steps 2..5 half, 6..9 full, 10 done
-  long level = (step < 6) ? 1 : 2;
-  if (step >= 10) {
+  long k = step - 2;                    // 0..5 half, 6..11 full, 12 done
+  long level = (k < 6) ? 1 : 2;
+  long part = k < 6 ? k : k - 6;
+  u8 p[3];
+  if (k >= 12) {
     var_set(VAR_TEACH, 0);
-    var_set(VAR_BY_GROUP, 0);
-    smart_set(var_get(VAR_SMART));      // off: the hold that started this was an "off" press
+    smart_set(var_get(VAR_SMART));      // back to the level in force (off after the hold)
     return;
   }
   if (part == 0) {
-    lights_on(GROUP, SMART[level].level, SMART[level].mireds);
+    p[0] = SMART[level].level;
+    p[1] = 0;                           // transition time, 16 bit: none
+    p[2] = 0;
+    zcl_group(GROUP, CL_LEVEL, CMD_LEVEL_ON_OFF, p, 3);
   } else if (part == 1) {
-    lights_colour(GROUP, SMART[level].mireds);
     zcl_group(GROUP, CL_ON_OFF, CMD_ON, 0, 0);
+  } else if (part <= 3) {
+    lights_colour(GROUP, SMART[level].mireds);
   } else {
     scene_keep(GROUP, level);
   }
   var_set(VAR_TEACH, step + 1);
-  timer_start(TIMER_TEACH, TEACH_STEP_MS);
+  timer_start(TIMER_TEACH, var_get(VAR_TEACH_MS));
 }
 
 int on_event(struct h2_event *ev)
@@ -264,7 +279,20 @@ int on_event(struct h2_event *ev)
     return 1;
   }
   if (ev->source == H2_SRC_TIMER && ev->value == TIMER_TEACH) {
+    if (var_get(VAR_TEACH) == 1) {      // the bottom button was held for the 5 seconds
+      var_set(VAR_TEACH_MS, TEACH_STEP_MS);
+      var_set(VAR_BY_GROUP, 0);
+    }
     teach_step();
+    return 1;
+  }
+  if (ev->source == H2_SRC_SYSTEM && ev->type == H2_EV_TRIGGER) {
+    if (ev->value == ACTION_TEACH && var_get(VAR_TEACH) == 0) {
+      var_set(VAR_TEACH, 1);
+      var_set(VAR_TEACH_MS, TEACH_HUB_MS);
+      var_set(VAR_BY_GROUP, 1);         // the closing message is the hub's doing too
+      teach_step();
+    }
     return 1;
   }
   // News from the bulbs and the plug: follow it, send nothing.

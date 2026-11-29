@@ -947,6 +947,9 @@ static uint8_t commit(uint32_t *detail)
   }
 
   stop_program();
+  stat_faults = 0;                    // faults counted so far were the old program's
+  last_fault = 0;
+  last_fault_pc = 0;
   memcpy(code, staging, staging_len);
   code_len = staging_len;
   staging_len = 0;
