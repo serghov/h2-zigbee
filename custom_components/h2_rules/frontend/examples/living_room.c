@@ -5,8 +5,9 @@
 //   full (both).
 //   Smart section, left column: Zigbee group 17 = three ceiling bulbs, a plug with a lamp,
 //   and a desk lamp. Half is the plug plus the bulbs at 60 % warm, full is the bulbs at
-//   100 % a bit cooler. The desk lamp is at 100 % in both, warm in half, as the bulbs in
-//   full. It is also the only member of group 18, which is how teaching reaches it alone.
+//   100 % a bit cooler. The desk lamp is at 60 % in both, warm in half, with the bulbs'
+//   colour in full. It is also the only member of group 18, which is how teaching reaches
+//   it alone.
 //
 // Both sections work the same way, and neither affects the other:
 //   top button     from off: half. Each further press switches between half and full,
@@ -58,8 +59,8 @@ static const struct { u8 level; u16 mireds; } SMART[] = {
 // A lamp with levels of its own: in GROUP like the rest, and alone in LAMP_GROUP.
 #define LAMP_GROUP     18
 static const struct { u8 level; u16 mireds; } LAMP[] = {
-  [1] = { PERCENT(100), KELVIN(2200) },
-  [2] = { PERCENT(100), KELVIN(2700) },
+  [1] = { PERCENT(60), KELVIN(2200) },
+  [2] = { PERCENT(60), KELVIN(2700) },
 };
 #define FULL_IF_BELOW  KELVIN(2450)     // a reported colour cooler than this counts as full
 
