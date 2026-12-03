@@ -3,8 +3,10 @@
 //   Wired section, right column: two relays. Relay 1 only gives light while relay 2, the
 //   master, is on (they are wired in series), so the section is off, half (master) or
 //   full (both).
-//   Smart section, left column: Zigbee group 17 = three bulbs and a plug with a lamp.
-//   Half is the lamp plus the bulbs at 60 % warm, full is the bulbs at 100 % a bit cooler.
+//   Smart section, left column: Zigbee group 17 = three ceiling bulbs, a plug with a lamp,
+//   and a desk lamp. Half is the plug plus the bulbs at 60 % warm, full is the bulbs at
+//   100 % a bit cooler. The desk lamp is at 100 % in both, warm in half, as the bulbs in
+//   full. It is also the only member of group 18, which is how teaching reaches it alone.
 //
 // Both sections work the same way, and neither affects the other:
 //   top button     from off: half. Each further press switches between half and full,
@@ -18,8 +20,8 @@
 // and each bulb changes brightness and colour in one step. The scenes have to be taught
 // once, and again after a bulb is replaced or the values below change: hold the smart
 // section's bottom button for 5 seconds, or press "Teach scenes" in the Home Assistant
-// panel. The button's LED goes red, the lights step through half and full (about 6 s from
-// the button, about half a minute from the panel) and return to where they were.
+// panel. The button's LED goes red, the lights step through half and full (about 9 s from
+// the button, about 45 s from the panel) and return to where they were.
 //
 // The levels are public variables 0 (wired) and 1 (smart): 0 off, 1 half, 2 full. The hub
 // can read them, and writing one sets that section. The smart level follows what the
@@ -51,6 +53,12 @@ H2_PANEL_ACTION(ACTION_TEACH, "Teach scenes")
 
 static const struct { u8 level; u16 mireds; } SMART[] = {
   [1] = { PERCENT(60),  KELVIN(2200) },
+  [2] = { PERCENT(100), KELVIN(2700) },
+};
+// A lamp with levels of its own: in GROUP like the rest, and alone in LAMP_GROUP.
+#define LAMP_GROUP     18
+static const struct { u8 level; u16 mireds; } LAMP[] = {
+  [1] = { PERCENT(100), KELVIN(2200) },
   [2] = { PERCENT(100), KELVIN(2700) },
 };
 #define FULL_IF_BELOW  KELVIN(2450)     // a reported colour cooler than this counts as full
@@ -197,11 +205,24 @@ static __attribute__((noinline)) void smart_set(long level)
   timer_start(TIMER_SETTLE, SETTLE_MS);
 }
 
+// Brightness for a group, at once (Move to Level with On/Off).
+static __attribute__((noinline)) void level_to(long group, long level)
+{
+  u8 p[3];
+  p[0] = (u8)level;
+  p[1] = 0;                             // transition time, 16 bit: none
+  p[2] = 0;
+  zcl_group(group, CL_LEVEL, CMD_LEVEL_ON_OFF, p, 3);
+}
+
 // One step of teaching: one message per step, because messages sent right behind each
-// other get lost now and then. For each scene: brightness, on, the colour twice (a bulb
-// that was just coming on can drop the first), then "keep this as the scene" twice.
-// Steps are half a second apart when a button started it. Started from the hub they are
-// 2.6 s apart: messages caused by the hub come from an allowance that refills that slowly.
+// other get lost now and then. For each scene: everything to the bulbs' brightness, on,
+// and colour (the colour twice: a bulb that was just coming on can drop the first); then
+// the desk lamp alone to its own brightness and colour; then "keep this as the scene",
+// twice. Steps are half a second apart when a button started it. Started from the hub
+// they are 2.6 s apart: messages caused by the hub come from an allowance that refills
+// that slowly.
+#define TEACH_PARTS 9
 static __attribute__((noinline)) void teach_step(void)
 {
   long step = var_get(VAR_TEACH);
@@ -211,27 +232,20 @@ static __attribute__((noinline)) void teach_step(void)
     led_set(SMART_BOTTOM, 255, 0);
     step = 2;
   }
-  long k = step - 2;                    // 0..5 half, 6..11 full, 12 done
-  long level = (k < 6) ? 1 : 2;
-  long part = k < 6 ? k : k - 6;
-  u8 p[3];
-  if (k >= 12) {
+  long k = step - 2;                    // first half's parts, then full's, then done
+  long level = (k < TEACH_PARTS) ? 1 : 2;
+  long part = k < TEACH_PARTS ? k : k - TEACH_PARTS;
+  if (k >= 2 * TEACH_PARTS) {
     var_set(VAR_TEACH, 0);
     smart_set(var_get(VAR_SMART));      // back to the level in force (off after the hold)
     return;
   }
-  if (part == 0) {
-    p[0] = SMART[level].level;
-    p[1] = 0;                           // transition time, 16 bit: none
-    p[2] = 0;
-    zcl_group(GROUP, CL_LEVEL, CMD_LEVEL_ON_OFF, p, 3);
-  } else if (part == 1) {
-    zcl_group(GROUP, CL_ON_OFF, CMD_ON, 0, 0);
-  } else if (part <= 3) {
-    lights_colour(GROUP, SMART[level].mireds);
-  } else {
-    scene_keep(GROUP, level);
-  }
+  if (part == 0)      level_to(GROUP, SMART[level].level);
+  else if (part == 1) zcl_group(GROUP, CL_ON_OFF, CMD_ON, 0, 0);
+  else if (part <= 3) lights_colour(GROUP, SMART[level].mireds);
+  else if (part == 4) level_to(LAMP_GROUP, LAMP[level].level);
+  else if (part <= 6) lights_colour(LAMP_GROUP, LAMP[level].mireds);
+  else                scene_keep(GROUP, level);
   var_set(VAR_TEACH, step + 1);
   timer_start(TIMER_TEACH, var_get(VAR_TEACH_MS));
 }
