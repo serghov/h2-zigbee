@@ -128,6 +128,8 @@ class H2Cluster(XiaomiAqaraE1Cluster):
         rules_dropped = _attr(0xFFC4, t.uint32_t, "r")
         # Wall-module link diagnostics (common/h2_relay.h)
         relay_link = _attr(0xFFC8, t.uint32_t, "r")
+        # Boot diagnostics, answered in safe mode too (common/h2_safe.h)
+        boot_diag = _attr(0xFFF4, HexBytes, "r")
         relay_event = _attr(0xFFC9, t.uint32_t, "r")
         # Bench builds only (common/h2_tap.h)
         tap_mode = _attr(0xFFF1, t.uint8_t)
