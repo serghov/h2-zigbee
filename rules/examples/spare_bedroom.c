@@ -11,7 +11,12 @@
 // the LEDs and the next press go by what the bulb reports. The mode is public variable 0
 // (0 off, 1 Cool, 2 Warm): the hub can read it, and writing it switches mode.
 //
-// The same program as bedroom.c with other names and levels.
+// A grow light on a plug (alone in group 20) shares the room: when a button turns the room
+// light on, the plug is switched off from here, at once. Switching it back on when the
+// room goes dark is left to the hub, which knows the time of day; the hub also switches
+// it off, a moment later, in case the message from here was lost.
+//
+// Otherwise the same program as bedroom.c with other names and levels.
 #include "../lib/lights_tradfri.h"
 #include "../lib/sync.h"
 #include "../lib/reporting.h"
@@ -19,6 +24,7 @@
 #ifndef GROUP
 #define GROUP        19
 #endif
+#define GROW_GROUP   20
 #define UPPER        H2_SRC_BUTTON(0)
 #define LOWER        H2_SRC_BUTTON(1)
 
@@ -68,6 +74,7 @@ H2_INLINE void command(long mode)
 {
   if (mode == MODE_COOL || mode == MODE_WARM) {
     lights_on(GROUP, MODES[mode].level, MODES[mode].mireds);
+    zcl_group(GROW_GROUP, CL_ON_OFF, CMD_OFF, 0, 0);    // room light on: grow light off
   } else {
     lights_off(GROUP);
     var_set(VAR_ON_MASK, 0);          // do not wait for every bulb to report "off"
