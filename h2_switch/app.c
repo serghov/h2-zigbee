@@ -32,7 +32,7 @@
 #include "em_gpio.h"
 #include "pin_config.h"
 
-#define H2_FIRMWARE_VERSION  0x0000008C  // increment for each OTA release
+#define H2_FIRMWARE_VERSION  0x0000008D  // increment for each OTA release
 #define H2_IMAGE_TYPE_ID     0xEDCF      // unique per product variant
 
 #define CONTROL_ENDPOINT          11
@@ -242,6 +242,8 @@ static void rules_note_relay(uint8_t gang, bool tell)
   relay_told[gang] = now;
 }
 
+static bool relay_state_lost;            // the relay module gave up on a state: report, do not re-send
+
 static void sync_relay_to_cluster(uint8_t gang)
 {
   h2_relay_state_t state = h2_relay_get(gang);
@@ -255,6 +257,16 @@ static void sync_relay_to_cluster(uint8_t gang)
   h2_led_update_relay_state(gang, state == H2_RELAY_ON);
   h2_opple_save_relay_state(gang, state == H2_RELAY_ON);
   rules_note_relay(gang, true);
+}
+
+// The wall module never acknowledged this relay's last command and recovering the link did
+// not help: h2_relay has gone back to the last acknowledged state. Tell the hub, the LED
+// and the rule program (H2_RULES_EV_RELAY) what is now believed.
+static void on_relay_lost(uint8_t gang)
+{
+  relay_state_lost = true;
+  sync_relay_to_cluster(gang);
+  relay_state_lost = false;
 }
 
 //--------------------------------------------------
@@ -277,6 +289,7 @@ static void power_on_handler(sl_zigbee_af_event_t *event)
     relay_told[g] = (h2_relay_get(g) == H2_RELAY_ON) ? 1 : 0;   // start-up is not news: BOOT follows
     sync_relay_to_cluster(g);
   }
+  h2_relay_enable_recovery(on_relay_lost);
 }
 
 //--------------------------------------------------
@@ -682,7 +695,7 @@ void sl_zigbee_af_post_attribute_change_cb(uint8_t endpoint,
   // Find which gang this endpoint belongs to
   for (uint8_t g = 0; g < h2_active_gang_count; g++) {
     if (gangs[g].endpoint == endpoint) {
-      if (!rule_switching_relay) {     // a rule program has already sent it
+      if (!rule_switching_relay && !relay_state_lost) {   // already sent, or not to be sent
         h2_relay_set(g, on_off_val ? H2_RELAY_ON : H2_RELAY_OFF);
       }
       h2_led_update_relay_state(g, on_off_val != 0);

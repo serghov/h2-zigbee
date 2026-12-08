@@ -171,6 +171,52 @@ static bool set_combined = true;
 #endif
 // The last command that included this relay got no reply.
 static bool set_unacked[H2_SWITCH_GANG_COUNT];
+// What the wall module last acknowledged for each relay, and what the message in flight
+// asks for. The plate cannot see the relays: an acknowledged command is the best it knows.
+static h2_relay_state_t relay_confirmed[H2_SWITCH_GANG_COUNT];
+static h2_relay_state_t set_sent_state[H2_SWITCH_GANG_COUNT];
+
+// ---------------------------------------------------------------------------
+// Link recovery (switch variants)
+//
+// Seen on a wall (living room, 2026-12-08): the wall module stopped answering and acting,
+// for hours, until the plate was taken off and put back. A plate restart re-initialises
+// the serial port and pulses the module's reset line; which of the two cured it is not
+// known, so recovery does both, then sends the wanted relay states again.
+//
+// It starts when a relay command went unanswered after all tries. Starting it on silence
+// alone (nothing heard from the module for LINK_SILENT_MS) is written but switched off
+// (LINK_RECOVER_ON_SILENCE): how long a healthy module stays quiet with its relays off has
+// not been measured, and a wrong guess would reset a working module. The RECOVERY
+// attribute reports the time since the module was last heard, to find that out.
+// If the commands sent after a recovery are not answered either,
+// the plate stops claiming the states nobody acknowledged: it goes back to the last
+// acknowledged ones and says so through the "lost" callback.
+// ---------------------------------------------------------------------------
+#define LINK_RECOVER_ON_SILENCE 0
+#define LINK_SILENT_MS     30000    // silence that counts as a dead link
+#define LINK_RESET_LOW_MS  100      // reset pulse, as at start-up
+#define LINK_BOOT_MS       2500     // the module is back 1-2 s after its reset
+#define LINK_VERIFY_MS     3000     // then the re-sent states must be answered within this
+#define LINK_RETRY_MS      60000    // at most one recovery this often
+#define LINK_SILENT_TRIES  3        // recoveries for one stretch of silence
+
+typedef enum { REC_IDLE, REC_RESET_LOW, REC_BOOT, REC_VERIFY } rec_phase_t;
+static struct {
+  rec_phase_t phase;
+  uint32_t since;
+  uint32_t last_attempt;
+  bool     attempted;            // since start-up
+  bool     last_ok;
+  bool     enabled;              // the application has finished its start-up exchange
+  uint8_t  silent_tries;
+  uint8_t  count, ok_count;      // recoveries started, and that ended with an answer
+} rec;
+static uint32_t last_frame_tick;
+static bool frame_seen;          // the module has been heard since start-up
+static h2_relay_lost_callback_t lost_callback;
+static void rec_request(void);
+static void rec_service(void);
 static uint8_t set_included;          // bit per gang in the message in flight
 
 static h2_relay_link_stats_t link_stats;
@@ -189,7 +235,7 @@ static bool set_in_flight(void)
 
 bool h2_relay_busy(void)
 {
-  return set_in_flight();
+  return set_in_flight() || rec.phase == REC_RESET_LOW || rec.phase == REC_BOOT;
 }
 
 // The gang whose command goes next: one with a real change first. 0xFF if none waits.
@@ -208,6 +254,7 @@ static uint8_t set_next_gang(void)
 // lead time is over, so commands given together are ordered by what they change.
 static void set_start_next(void)
 {
+  if (rec.phase == REC_RESET_LOW || rec.phase == REC_BOOT) return;   // the module is restarting
   for (uint8_t g = 0; g < H2_SWITCH_GANG_COUNT; g++) {
     if (!set_pending[g]) continue;
     set_tx.gang = g;
@@ -233,7 +280,9 @@ static void set_finish(bool acked, uint8_t status)
   link_stats.last_acked = acked;
   link_stats.last_status = status;
   for (uint8_t g = 0; g < H2_SWITCH_GANG_COUNT; g++) {
-    if (set_included & (1u << g)) set_unacked[g] = !acked;
+    if (!(set_included & (1u << g))) continue;
+    set_unacked[g] = !acked;
+    if (acked) relay_confirmed[g] = set_sent_state[g];
   }
   if (acked) {
     if (link_stats.acked < 255) link_stats.acked++;
@@ -242,6 +291,7 @@ static void set_finish(bool acked, uint8_t status)
     sl_zigbee_app_debug_println("Relay: no reply from the wall module after %d tries", set_tx.tries);
   }
   set_tx.phase = SET_HOLD;
+  if (!acked) rec_request();
 }
 
 // Called for every received frame: is it the reply to the command in flight?
@@ -275,6 +325,7 @@ static void set_service(void)
             set_pending[g] = false;
             set_changed[g] = false;
             set_included |= (uint8_t)(1u << g);
+            set_sent_state[g] = relay_state[g];
             n += relay_set_payload(g, payload + n);
           }
         }
@@ -283,6 +334,7 @@ static void set_service(void)
           set_pending[set_tx.gang] = false;
           set_changed[set_tx.gang] = false;
           set_included = (uint8_t)(1u << set_tx.gang);
+          set_sent_state[set_tx.gang] = relay_state[set_tx.gang];
           n = relay_set_payload(set_tx.gang, payload);
         }
         set_tx.len = build_frame(set_tx.frame, RELAY_TYPE, RELAY_CMD_SET, seq++, payload, n);
@@ -329,6 +381,107 @@ bool h2_relay_in_step(uint8_t gang)
   return gang < H2_SWITCH_GANG_COUNT && !set_unacked[gang];
 }
 
+void h2_relay_enable_recovery(h2_relay_lost_callback_t lost)
+{
+  lost_callback = lost;
+  rec.enabled = true;
+  last_frame_tick = sl_sleeptimer_get_tick_count();
+}
+
+#if !H2_HAS_DIMMER
+static void uart_restart(void);
+
+// Stop claiming relay states that no reply ever confirmed.
+static void rec_give_up(void)
+{
+  for (uint8_t g = 0; g < h2_active_gang_count && g < H2_SWITCH_GANG_COUNT; g++) {
+    if (!set_unacked[g] || relay_state[g] == relay_confirmed[g]) continue;
+    relay_state[g] = relay_confirmed[g];
+    set_changed[g] = false;
+    sl_zigbee_app_debug_println("Relay %d: back to the last acknowledged state", g);
+    if (lost_callback) lost_callback(g);
+  }
+}
+
+static void rec_start(void)
+{
+  rec.attempted = true;
+  rec.last_ok = false;
+  rec.last_attempt = rec.since = sl_sleeptimer_get_tick_count();
+  if (rec.count < 255) rec.count++;
+  sl_zigbee_app_debug_println("Relay: recovering the link to the wall module");
+  uart_restart();                                   // the serial port from scratch
+  GPIO_PinOutSet(WALL2_PORT, WALL2_PIN);
+  GPIO_PinOutClear(WALL7_PORT, WALL7_PIN);          // the module's reset line
+  rec.phase = REC_RESET_LOW;
+}
+
+// A relay command went unanswered.
+static void rec_request(void)
+{
+  if (!rec.enabled || rec.phase != REC_IDLE) return;
+  if (rec.attempted && ms_since(rec.last_attempt) < LINK_RETRY_MS) {
+    rec_give_up();                                   // tried a moment ago: do not hammer the module
+    return;
+  }
+  rec_start();
+}
+
+static void rec_service(void)
+{
+  switch (rec.phase) {
+    case REC_IDLE:
+      if (LINK_RECOVER_ON_SILENCE
+          && rec.enabled && frame_seen && rec.silent_tries < LINK_SILENT_TRIES && !set_in_flight()
+          && ms_since(last_frame_tick) >= LINK_SILENT_MS
+          && (!rec.attempted || ms_since(rec.last_attempt) >= LINK_RETRY_MS)) {
+        rec.silent_tries++;
+        rec_start();
+      }
+      break;
+    case REC_RESET_LOW:
+      if (ms_since(rec.since) >= LINK_RESET_LOW_MS) {
+        GPIO_PinOutSet(WALL7_PORT, WALL7_PIN);
+        rec.since = sl_sleeptimer_get_tick_count();
+        rec.phase = REC_BOOT;
+      }
+      break;
+    case REC_BOOT:
+      if (ms_since(rec.since) >= LINK_BOOT_MS) {
+        rec.since = sl_sleeptimer_get_tick_count();
+        rec.phase = REC_VERIFY;
+        // The module starts with its relays in a state of its own: say what is wanted.
+        for (uint8_t g = 0; g < h2_active_gang_count && g < H2_SWITCH_GANG_COUNT; g++) {
+          set_unacked[g] = true;
+          relay_send_confirmed(g);
+        }
+      }
+      break;
+    case REC_VERIFY: {
+      bool waiting = set_in_flight();
+      bool answered = true;
+      for (uint8_t g = 0; g < h2_active_gang_count && g < H2_SWITCH_GANG_COUNT; g++) {
+        if (set_pending[g]) waiting = true;
+        if (set_unacked[g]) answered = false;
+      }
+      if (waiting && ms_since(rec.since) < LINK_VERIFY_MS) break;
+      rec.phase = REC_IDLE;
+      if (answered) {
+        rec.last_ok = true;
+        if (rec.ok_count < 255) rec.ok_count++;
+        sl_zigbee_app_debug_println("Relay: the wall module answers again");
+      } else {
+        rec_give_up();
+      }
+      break;
+    }
+  }
+}
+#else
+static void rec_request(void) {}
+static void rec_service(void) {}
+#endif
+
 void h2_relay_note_protection(uint16_t entry_id, uint32_t value)
 {
   link_stats.protection_entry = entry_id;
@@ -349,9 +502,15 @@ bool h2_relay_attr_get(uint16_t attr_id, uint32_t *value)
       *value = ((uint32_t)link_stats.unacked << 24) | ((uint32_t)link_stats.acked << 16)
              | ((uint32_t)((set_in_flight() ? 0x02 : 0) | (link_stats.last_acked ? 0x01 : 0)
                            | (link_stats.protection_events ? 0x04 : 0)
-                           | (set_combined ? 0x08 : 0)) << 8)
+                           | (set_combined ? 0x08 : 0)
+                           | (rec.attempted ? 0x10 : 0) | (rec.last_ok ? 0x20 : 0)) << 8)
              | (uint32_t)((link_stats.last_tries << 4) | (link_stats.last_status & 0x0F));
       return true;
+    case H2_RELAY_ATTR_RECOVERY: {
+      uint32_t quiet = frame_seen ? ms_since(last_frame_tick) / 1000 : 0xFFFF;
+      *value = ((uint32_t)rec.count << 24) | ((uint32_t)rec.ok_count << 16) | (quiet > 0xFFFF ? 0xFFFF : quiet);
+      return true;
+    }
     case H2_RELAY_ATTR_EVENT:
       *value = ((uint32_t)link_stats.protection_events << 24)
              | ((uint32_t)(link_stats.protection_value & 0xFF) << 16)
@@ -473,6 +632,21 @@ static void uart_rx_start(void)
   UARTDRV_Receive(sl_uartdrv_eusart_wall_uart_handle, &rx_byte, 1, uart_rx_cb);
 }
 
+#if !H2_HAS_DIMMER
+extern UARTDRV_InitEuart_t sl_uartdrv_eusart_init_wall_uart;    // autogen/sl_uartdrv_init.c
+
+// The serial port from scratch, receiver included (link recovery).
+static void uart_restart(void)
+{
+  UARTDRV_Abort(sl_uartdrv_eusart_wall_uart_handle, uartdrvAbortAll);
+  UARTDRV_DeInit(sl_uartdrv_eusart_wall_uart_handle);
+  UARTDRV_InitEuart(sl_uartdrv_eusart_wall_uart_handle, &sl_uartdrv_eusart_init_wall_uart);
+  rx_state = RX_WAIT_SYNC;
+  rx_packet_ready = false;
+  uart_rx_start();
+}
+#endif
+
 void h2_relay_set_rx_callback(h2_relay_rx_callback_t cb)
 {
   rx_callback = cb;
@@ -481,9 +655,13 @@ void h2_relay_set_rx_callback(h2_relay_rx_callback_t cb)
 void h2_relay_process_rx(void)
 {
   set_service();
+  rec_service();
   if (!rx_packet_ready) {
     return;
   }
+  last_frame_tick = sl_sleeptimer_get_tick_count();
+  frame_seen = true;
+  rec.silent_tries = 0;
   set_on_frame(rx_dispatch_buf, rx_dispatch_len);
 
   // Log raw packet header + first bytes for debugging
@@ -698,6 +876,7 @@ void h2_relay_init(void)
 {
   for (uint8_t i = 0; i < H2_SWITCH_GANG_COUNT; i++) {
     relay_state[i] = H2_RELAY_OFF;
+    relay_confirmed[i] = H2_RELAY_OFF;
 #if H2_HAS_DIMMER
     dimmer_level[i] = 254;  // default to max brightness
 #endif

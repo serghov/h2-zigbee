@@ -49,16 +49,27 @@ bool h2_relay_busy(void);      // a relay command is in flight: hold other reque
 void h2_relay_set_combined(bool on);
 // The wall module acknowledged the last command for this relay.
 bool h2_relay_in_step(uint8_t gang);
+// Switch variants: from now on, recover the link to the wall module when it stops
+// answering (serial port re-initialised, module reset, wanted states sent again). If that
+// does not help, a relay whose last command was never acknowledged goes back to its last
+// acknowledged state and `lost` is called for it, so the application can report the truth.
+// Call once the start-up exchange with the module is over.
+typedef void (*h2_relay_lost_callback_t)(uint8_t gang);
+void h2_relay_enable_recovery(h2_relay_lost_callback_t lost);
 void h2_relay_note_protection(uint16_t entry_id, uint32_t value);
 
 // Read-only diagnostics on the Opple cluster (uint32):
 //   LINK   (unanswered << 24) | (answered << 16) | (flags << 8) | (tries << 4) | status
 //          flags: bit 0 last command answered, bit 1 a command is in flight,
 //                 bit 3 relays commanded together go in one message,
+//                 bit 4 a link recovery was attempted since start-up, bit 5 the last one worked
 //                 bit 2 a wall-module event (over-power, over-temperature, ...) was seen
 //   EVENT  (event count << 24) | (low byte of the value << 16) | entry id of the last event
 #define H2_RELAY_ATTR_LINK    0xFFC8
 #define H2_RELAY_ATTR_EVENT   0xFFC9
+//   RECOVERY (recoveries started << 24) | (of those, ended with the module answering << 16)
+//            | seconds since the module was last heard (65535 = never, or longer)
+#define H2_RELAY_ATTR_RECOVERY 0xFFCA
 bool h2_relay_attr_get(uint16_t attr_id, uint32_t *value);
 
 // Get current relay state for a gang (0-indexed)

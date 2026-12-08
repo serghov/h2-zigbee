@@ -131,6 +131,7 @@ class H2Cluster(XiaomiAqaraE1Cluster):
         # Boot diagnostics, answered in safe mode too (common/h2_safe.h)
         boot_diag = _attr(0xFFF4, HexBytes, "r")
         relay_event = _attr(0xFFC9, t.uint32_t, "r")
+        relay_recovery = _attr(0xFFCA, t.uint32_t, "r")
         # Bench builds only (common/h2_tap.h)
         tap_mode = _attr(0xFFF1, t.uint8_t)
         tap_pin = _attr(0xFFF5, t.uint32_t, "w")

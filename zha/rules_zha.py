@@ -50,12 +50,15 @@ async def main():
             print('last upload: %s (value %d)' % (RESULTS.get((c >> 16) & 0xFF, '?'), c & 0xFFFF))
             print('faults: %d, last code %d at instruction %d' % ((f >> 16) & 0xFF, f >> 24, f & 0xFFFF))
             d, l = await read(0xFFC4), await read(0xFFC8)
+            rec = await read(0xFFCA)
             if d is not None:
                 print('dropped: %d; settings store in use: %s' % (d & 0xFFFF, '%d bytes' % (d >> 16) if d >> 16 else 'not reported (firmware before 0x87)'))
             if l is not None:
                 fl = (l >> 8) & 0xFF
                 print('relay link: answered %d, unanswered %d, last %s after %d tries, status %d%s' % ((l >> 16) & 0xFF, l >> 24,
                       'answered' if fl & 1 else 'NOT answered', (l >> 4) & 0xF, l & 0xF, ', both relays in one message' if fl & 8 else ''))
+            if rec is not None:
+                print('wall module: last heard %s ago; link recoveries %d, of which %d worked' % ('never' if (rec & 0xFFFF) == 0xFFFF else '%d s' % (rec & 0xFFFF), rec >> 24, (rec >> 16) & 0xFF))
             return c, i
         if mode == 'info':
             await show()
