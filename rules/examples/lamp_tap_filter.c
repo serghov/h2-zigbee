@@ -95,11 +95,15 @@ int on_event(struct h2_event *ev)
     var_set(V_NIGHT_COLOR, LAMP_MIREDS_WARM);
     var_set(V_READ_LEVEL, 254);
     var_set(V_READ_COLOR, 300);
-    var_set(V_TAP, 8);
+    // First values from recordings of lamp 1 with the board glued in (2026-12-22, top off):
+    // taps on the head gave 16 to 24 busy samples, knocks on the desk 3 to 7.
+    var_set(V_TAP, 4);                 // 250 mg: light taps count too, the filter sorts out the rest
     var_set(V_WAIT, 300);
-    var_set(V_BUSY_LEVEL, 200);
-    var_set(V_MIN_BUSY, 0);            // measure only, until the limits are chosen
+    var_set(V_BUSY_LEVEL, 100);
+    var_set(V_MIN_BUSY, 10);
     var_set(V_MAX_BUSY, 0);
+    lamp_tap_threshold(4);
+    lamp_tap_holdoff_ms(700);          // the head swings back about half a second after a tap
     var_set(V_STEP, relay_get(0) ? 2 : 0);
     lamp_jolt_window(300);
     return 0;

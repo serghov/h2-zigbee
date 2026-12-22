@@ -40,7 +40,7 @@ for f in sys.argv[1:]:
         dw = [m for m in wakes if t[i] - 0.06 <= m[0] <= t[i] + 0.4 and ('w', m) not in used]
         for m in dt: used.add(('t', m))
         for m in dw: used.add(('w', m))
-        da = [m for m in acted if t[i] - 0.06 <= m[0] <= t[i] + 0.4 and ('a', m) not in used]
+        da = [m for m in acted if t[i] - 0.06 <= m[0] <= t[i] + 0.75 and ('a', m) not in used]
         for m in da: used.add(('a', m))
         n_act += len(da)
         n_tap += bool(dt); n_wake += bool(dw); sizes.append(jump[i]); busy.append(width)

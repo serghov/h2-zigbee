@@ -605,6 +605,24 @@ User's multimeter in series with the cell, 20 mA range, light off, lamp joined t
 
 **State of lamp 1 for assembly:** battery build `0x00000010`, on the bench network, `lamp_tap_filter` running with no limits (every jolt is a tap, 300 ms after it), snapshots off.
 
+## First recordings with the board glued in (2026-12-22, lamp 1, battery build `0x00000010`, top off)
+
+Files `recordings/2026-12-22_glued_head_10taps_52hz.csv` and `..._glued_desk_11knocks_52hz.csv` (52 Hz, sensor threshold 500 mg, `lamp_tap_filter` measuring only).
+
+| | 10 taps on the head | 11 knocks on the desk |
+|---|---|---|
+| Largest jump between two samples | 0.5 to 3.6 g, mostly on Z | 0.5 to 2.1 g, mostly on Z |
+| Signal disturbed (jump over 200 mg) for | 365 to 712 ms | 39 to 77 ms, one of 404 ms |
+| Busy samples as the program counts them (jump over 100 mg, 28 samples) | 16 to 24 | 3 to 7, one of 22 |
+| Over the sensor threshold (1 g jump) | 6 | 7 |
+| Lamp acted | 6 | 4 |
+
+- **With the board glued, the length of the ringing separates head from desk clearly**; size does not. One desk knock of eleven looked like a head tap (not explained; it may have shaken the lamp).
+- Four of the ten head taps were too light for the threshold. About 0.5 s after each head tap there is a rebound of 0.3 to 0.5 g.
+- The wake-up detector saw 4 of the 7 strong desk knocks; the three it missed were a single sample over the limit (seen before with single-sample knocks; not explained).
+- `lamp_tap_filter` got first limits from this (threshold 250 mg, busy level 100 mg, at least 10 busy samples, hold-off 700 ms). Replayed offline on the same recordings: 10 of 10 head taps pass, 8 of 9 desk knocks rejected. **Tried by the user on the lamp: "this clearly needs more tuning"** (no details or recording yet). So the limits are not right; the next step is a recording with the filter active, to see what it decided against what the user did.
+- For now the lamp runs `rules/examples/lamp_toggle.c` at the user's request: a tap toggles between off and both colours at full (354 mireds, level 254), no filter, default threshold, hold-off 700 ms.
+
 ## Next steps
 
 1. Record taps and bumps on the assembled lamp, write the offline simulator of the tap detector and validate it against the marks, expose the remaining sensor parameters (timing windows, axis mask).
