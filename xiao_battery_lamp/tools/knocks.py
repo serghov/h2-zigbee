@@ -9,10 +9,11 @@ def load(f):
     v = [[float(r[1]), float(r[2]), float(r[3])] for r in rows]
     taps = [(float(r[0]), r[4]) for r in rows if r[4]]
     wakes = [(float(r[0]), r[5]) for r in rows if len(r) > 5 and r[5]]
-    return t, v, taps, wakes
+    acted = [(float(r[0]), r[6]) for r in rows if len(r) > 6 and r[6]]
+    return t, v, taps, wakes, acted
 
 for f in sys.argv[1:]:
-    t, v, taps, wakes = load(f)
+    t, v, taps, wakes, acted = load(f)
     rate = round((len(t) - 1) / t[-1])
     jax = [[0, 0, 0]] + [[abs(v[i][k] - v[i - 1][k]) for k in range(3)] for i in range(1, len(v))]
     jump = [max(a) for a in jax]
@@ -27,8 +28,8 @@ for f in sys.argv[1:]:
             pk.append(i)
     print('== %s: %d Hz, %d knocks over 250 mg (0.45 s apart or more), %d tap marks, %d wake marks'
           % (f.split('/')[-1], rate, len(pk), len(taps), len(wakes)))
-    print('      t    peak     x     y     z   busy_ms(>200mg)   tap    wake')
-    used = set(); n_tap = n_wake = 0; sizes = []; busy = []
+    print('      t    peak     x     y     z   busy_ms(>200mg)   tap    wake   lamp acted')
+    used = set(); n_tap = n_wake = n_act = 0; sizes = []; busy = []
     half = int(rate * 0.35)
     for i in pk:
         # how long the disturbance lasts: first to last sample over 200 mg within 0.35 s either side
@@ -38,11 +39,16 @@ for f in sys.argv[1:]:
         dw = [m for m in wakes if t[i] - 0.06 <= m[0] <= t[i] + 0.4 and ('w', m) not in used]
         for m in dt: used.add(('t', m))
         for m in dw: used.add(('w', m))
+        da = [m for m in acted if t[i] - 0.06 <= m[0] <= t[i] + 0.4 and ('a', m) not in used]
+        for m in da: used.add(('a', m))
+        n_act += len(da)
         n_tap += bool(dt); n_wake += bool(dw); sizes.append(jump[i]); busy.append(width)
-        print('  %6.2f %6.0f %5.0f %5.0f %5.0f        %4.0f          %-5s  %s'
-              % (t[i], jump[i], jax[i][0], jax[i][1], jax[i][2], width, dt[0][1] if dt else '-', dw[0][1] if dw else '-'))
+        print('  %6.2f %6.0f %5.0f %5.0f %5.0f        %4.0f          %-5s  %-5s  %s'
+              % (t[i], jump[i], jax[i][0], jax[i][1], jax[i][2], width, dt[0][1] if dt else '-', dw[0][1] if dw else '-', 'x' * len(da) or '-'))
     stray_t = [m for m in taps if ('t', m) not in used]; stray_w = [m for m in wakes if ('w', m) not in used]
     if pk:
         print('   tap detector %d of %d, wake-up detector %d of %d; size median %.0f mg (%.0f to %.0f); busy median %.0f ms (%.0f to %.0f)'
               % (n_tap, len(pk), n_wake, len(pk), statistics.median(sizes), min(sizes), max(sizes), statistics.median(busy), min(busy), max(busy)))
+    stray_a = [m for m in acted if ('a', m) not in used]
+    print('   lamp acted %d time(s) on these knocks and %d time(s) elsewhere %s' % (n_act, len(stray_a), stray_a or ''))
     print('   marks away from any knock: tap %s, wake %s' % (stray_t, stray_w))

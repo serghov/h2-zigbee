@@ -174,30 +174,33 @@ static bool start_recording(uint8_t seconds, uint8_t rate_plus1)
   return true;
 }
 
-void lamp_capture_tap(uint8_t source)
+static void mark_add(uint8_t kind, uint8_t source)
+{
+  if (mark_count < MAX_MARKS) {
+    marks[mark_count].index = rec_samples;
+    marks[mark_count].source = source;
+    marks[mark_count].kind = kind;
+    mark_count++;
+  }
+}
+
+void lamp_capture_event(uint8_t kind, uint8_t source, bool trigger)
 {
   if (state != IDLE) {
-    // A recording or a snapshot's tail is running: note where the detector fired. The tap flag
-    // is read every check interval, so the mark is late by up to that long.
+    // A recording or a snapshot's tail is running: note where this happened. The sensor's
+    // flags are read every check interval, so a mark is late by up to that long.
     (void)rec_pull();
-    if (mark_count < MAX_MARKS) {
-      marks[mark_count].index = rec_samples;
-      marks[mark_count].source = source;
-      marks[mark_count].kind = 0;
-      mark_count++;
-    }
+    mark_add(kind, source);
     return;
   }
-  if (!snapshots_on || !lamp_app_tap_running()) return;
-  // Snapshot: the sensor's buffer holds what led up to this tap. Take it, mark its end, and
+  if (!trigger || !snapshots_on || !lamp_app_tap_running()) return;
+  // Snapshot: the sensor's buffer holds what led up to this event. Take it, mark its end, and
   // keep recording a short tail.
   if (!make_room(HEADER_BYTES + SNAPSHOT_MAX_SAMPLES * 6 + MAX_MARKS * 4)) return;
   rec_begin(1, SNAPSHOT_MAX_SAMPLES);
   if (!rec_pull()) return;
-  marks[0].index = rec_samples;
-  marks[0].source = source;
-  marks[0].kind = 0;
-  mark_count = 1;
+  mark_count = 0;
+  mark_add(kind, source);
   rec_end_ms = halCommonGetInt32uMillisecondTick() + SNAPSHOT_TAIL_MS;
   state = SNAPSHOT_TAIL;
   sl_zigbee_af_event_set_delay_ms(&capture_event, READ_PERIOD_MS);
@@ -206,18 +209,6 @@ void lamp_capture_tap(uint8_t source)
 bool lamp_capture_recording(void)
 {
   return state != IDLE;
-}
-
-void lamp_capture_wake(uint8_t source)
-{
-  if (state == IDLE) return;
-  (void)rec_pull();
-  if (mark_count < MAX_MARKS) {
-    marks[mark_count].index = rec_samples;
-    marks[mark_count].source = source;
-    marks[mark_count].kind = 1;
-    mark_count++;
-  }
 }
 
 void lamp_capture_sensor_changed(void)

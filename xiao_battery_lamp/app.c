@@ -16,7 +16,7 @@
 #include "nvm3_default.h"
 
 // The OTA build step reads this line (common/create_ota.cmake), hence the shared name.
-#define H2_FIRMWARE_VERSION  0x0000000E  // increment for each OTA release
+#define H2_FIRMWARE_VERSION  0x0000000F  // increment for each OTA release
 #define LAMP_MANUFACTURER_ID 0x115F      // same as the H2 images, so the same OTA setup serves both
 #define LAMP_IMAGE_TYPE_ID   0x4C50
 
@@ -69,6 +69,15 @@ static bool tap_off;                // the sensor is unpowered right now
 static bool tap_setting = true;
 static int8_t tap_program = -1;     // -1: the program leaves it alone; 0 = off, 1 = on
 static uint16_t tap_poll_ms = TAP_POLL_MS;
+// Which of the sensor's detectors counts as a tap: its wake-up detector (any jolt over the
+// threshold) or its tap detector (a jolt that ends quickly and is followed by quiet; on this
+// lamp it rejects about half of the real taps, see RESEARCH.md).
+#define TAP_DETECTOR_WAKE    1
+#define TAP_HOLDOFF_MS       500         // after a tap, ignore further jolts this long: the lamp rings
+static uint8_t tap_detector = TAP_DETECTOR_WAKE;
+static uint16_t tap_holdoff_ms = TAP_HOLDOFF_MS;
+static uint32_t tap_acted_ms;
+static bool tap_acted_once;
 static uint32_t idle_poll_ms = LONG_POLL_MS;
 
 // The light as it last was, kept across power loss: the Zigbee plugins overwrite the on/off
@@ -307,7 +316,7 @@ static volatile uint8_t tap_pending_source;
 static volatile bool tap_pending, tap_fault, tap_recovered;
 static volatile bool tap_backed_off;      // the timer runs slowly because the sensor was silent
 static volatile bool tap_check_missed;    // a check was skipped because the main code was using the sensor
-static volatile bool wake_pending;        // the wake-up detector fired during a recording
+static volatile bool wake_pending;        // the wake-up detector fired
 static volatile uint8_t wake_pending_source;
 static volatile uint8_t tap_isr_fails;
 
@@ -323,9 +332,9 @@ static void tap_timer_callback(sl_sleeptimer_timer_handle_t *handle, void *data)
     tap_recovered = true;
     sl_zigbee_af_event_set_active(&tap_event);
   }
-  if (r >= 0 && (lamp_hw_wake_source() & 0x08) && lamp_capture_recording()) {
-    // The wake-up detector fired. For now it is only noted in a running recording, to compare
-    // it with the tap detector on the same knocks.
+  if (r >= 0 && (lamp_hw_wake_source() & 0x08) && (tap_detector == TAP_DETECTOR_WAKE || lamp_capture_recording())) {
+    // The wake-up detector fired. If it is not the detector in use, it is only noted in a
+    // running recording.
     wake_pending_source = lamp_hw_wake_source();
     wake_pending = true;
     sl_zigbee_af_event_set_active(&tap_event);
@@ -336,10 +345,16 @@ static void tap_timer_callback(sl_sleeptimer_timer_handle_t *handle, void *data)
   }
   if (r == 1) {
     tap_isr_fails = 0;
-    tap_pending_source = source;
-    tap_pending = true;
-    sl_zigbee_af_event_set_active(&tap_event);
-    return;
+    if (tap_detector != TAP_DETECTOR_WAKE || lamp_capture_recording()) {
+      tap_pending_source = source;
+      tap_pending = true;
+      sl_zigbee_af_event_set_active(&tap_event);
+      return;
+    }
+    if (wake_pending) {
+      return;                             // the main loop has the wake-up event to handle
+    }
+    r = 0;                                // the tap detector is not in use: nothing to do
   }
   if (r == -1 && ++tap_isr_fails >= TAP_FAILS_BEFORE_BACKOFF) {
     tap_isr_fails = 0;
@@ -418,18 +433,38 @@ static void tap_event_handler(sl_zigbee_af_event_t *event)
       wake_pending = true;
     }
   }
+  bool fired = false;
+  uint8_t fired_source = 0;
   if (wake_pending) {
     wake_pending = false;
-    lamp_capture_wake(wake_pending_source);
+    uint8_t source = wake_pending_source;
+    lamp_capture_event(LAMP_CAPTURE_MARK_WAKE, source, tap_detector == TAP_DETECTOR_WAKE);
+    if (tap_detector == TAP_DETECTOR_WAKE) {
+      fired = true;
+      fired_source = source;
+    }
   }
   if (tap_pending) {
     uint8_t source = tap_pending_source;
     tap_pending = false;
-    lamp_capture_tap(source);
+    lamp_capture_event(LAMP_CAPTURE_MARK_TAP, source, tap_detector != TAP_DETECTOR_WAKE);
+    if (tap_detector != TAP_DETECTOR_WAKE) {
+      fired = true;
+      fired_source = source;
+    }
+  }
+  if (fired && !tap_off) {
+    uint32_t now = halCommonGetInt32uMillisecondTick();
+    if (tap_acted_once && (uint32_t)(now - tap_acted_ms) < tap_holdoff_ms) {
+      return;                             // the same knock still ringing
+    }
+    tap_acted_once = true;
+    tap_acted_ms = now;
+    lamp_capture_event(LAMP_CAPTURE_MARK_ACTED, fired_source, false);
     // For a rule program a tap is a click of button 0. Without one, or if it leaves the
     // event alone, the lamp toggles.
-    bool handled = h2_rules_event(H2_RULES_SRC_BUTTON0, H2_RULES_EV_SINGLE, source);
-    sl_zigbee_app_debug_println("tap 0x%02X -> %s", source, handled ? "rule program" : "toggle");
+    bool handled = h2_rules_event(H2_RULES_SRC_BUTTON0, H2_RULES_EV_SINGLE, fired_source);
+    sl_zigbee_app_debug_println("tap 0x%02X -> %s", fired_source, handled ? "rule program" : "toggle");
     if (!handled) {
       light_switch(ZCL_TOGGLE_COMMAND_ID);
     }
@@ -529,6 +564,8 @@ void h2_rules_host_max_clicks(uint8_t button, uint8_t clicks, bool wait) { (void
 void h2_rules_host_press_times(uint16_t hold_ms, uint16_t double_ms)
 {
   if (hold_ms == 0 && double_ms == 0) {
+    tap_detector = TAP_DETECTOR_WAKE;
+    tap_holdoff_ms = TAP_HOLDOFF_MS;
     if (tap_threshold != TAP_THRESHOLD || tap_rate != TAP_RATE || tap_poll_ms != TAP_POLL_MS || tap_program >= 0) {
       tap_threshold = TAP_THRESHOLD;
       tap_rate = TAP_RATE;
@@ -593,6 +630,14 @@ bool h2_rules_host_device(uint32_t function, int32_t a, int32_t b, int32_t c, in
     case 7:     // antenna switch supply: 0 = only while the radio is on (default), 1 = always (diagnostic)
       if (a != 0 && a != 1) return false;
       lamp_hw_rf_switch(a == 0);
+      return true;
+    case 8:     // which detector counts as a tap: 0 = the sensor's tap detector, 1 = its wake-up detector (default)
+      if (a != 0 && a != 1) return false;
+      tap_detector = (uint8_t)a;
+      return true;
+    case 9:     // after a tap, ignore further jolts this long, ms; 0 = default
+      if (a != 0 && (a < 100 || a > 3000)) return false;
+      tap_holdoff_ms = (a == 0) ? TAP_HOLDOFF_MS : (uint16_t)a;
       return true;
     default:
       return false;

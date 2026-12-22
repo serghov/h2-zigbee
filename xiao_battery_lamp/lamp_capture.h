@@ -15,8 +15,10 @@
 //           marks (u8), tap threshold (u8), tap check interval in ms / 10 (u8), flags (u8,
 //           bit 0 = the store was full and the record was cut short), seconds since start
 //           (u32), record length in bytes (u16), reserved (u16)
-//   mark:   sample index (u16), the sensor's source byte (u8), kind (u8): 0 = its tap detector
-//           fired (TAP_SRC), 1 = its wake-up detector fired (WAKE_UP_SRC)
+//   mark:   sample index (u16), source byte (u8), kind (u8):
+//           0 = the sensor's tap detector fired (source = TAP_SRC)
+//           1 = the sensor's wake-up detector fired (source = WAKE_UP_SRC)
+//           2 = the lamp acted on it as a tap (source as given to the rule program)
 #ifndef LAMP_CAPTURE_H
 #define LAMP_CAPTURE_H
 
@@ -52,8 +54,12 @@
 #define LAMP_CAPTURE_OP_CLEAR      5
 
 void lamp_capture_init(void);                     // once, from sl_zigbee_af_main_init_cb()
-void lamp_capture_tap(uint8_t source);            // every detected tap, before it is acted on
-void lamp_capture_wake(uint8_t source);           // the wake-up detector fired (only noted while recording)
+#define LAMP_CAPTURE_MARK_TAP    0
+#define LAMP_CAPTURE_MARK_WAKE   1
+#define LAMP_CAPTURE_MARK_ACTED  2
+// Something to mark in a running record. With trigger set, and snapshots on, it starts a
+// snapshot if nothing is being recorded.
+void lamp_capture_event(uint8_t kind, uint8_t source, bool trigger);
 bool lamp_capture_recording(void);                // a record is being written right now
 void lamp_capture_sensor_changed(void);           // the sensor was set up again, or switched off
 

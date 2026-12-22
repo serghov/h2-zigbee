@@ -121,20 +121,22 @@ async def main():
             for i, rec in enumerate(parse(store)):
                 taps = {idx: src for idx, src, kind in rec['marks'] if kind == 0}
                 wakes = {idx: src for idx, src, kind in rec['marks'] if kind == 1}
+                acted = {idx: src for idx, src, kind in rec['marks'] if kind == 2}
                 when = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(fetched - (uptime - rec['uptime_s'])))
                 name = '%s_%d.csv' % (out, i)
                 with open(name, 'w') as f:
                     f.write('# %s record, taken about %s, %d Hz, tap threshold %.0f mg, tap check every %d ms%s\n'
                             % (rec['kind'], when, rec['rate'], rec['threshold_mg'], rec['check_ms'], ', CUT SHORT' if rec['cut_short'] else ''))
                     f.write('# tap and wake columns: the sensor\'s source byte where its tap detector, or its wake-up detector, was seen to have fired (late by up to the check interval)\n')
-                    f.write('t_s,x_mg,y_mg,z_mg,tap,wake\n')
+                    f.write('# acted column: where the lamp treated it as a tap\n')
+                    f.write('t_s,x_mg,y_mg,z_mg,tap,wake,acted\n')
                     for k, (x, y, z) in enumerate(rec['samples']):
-                        f.write('%.4f,%.1f,%.1f,%.1f,%s,%s\n' % (k / rec['rate'], x, y, z, ('0x%02X' % taps[k]) if k in taps else '', ('0x%02X' % wakes[k]) if k in wakes else ''))
+                        f.write('%.4f,%.1f,%.1f,%.1f,%s,%s,%s\n' % (k / rec['rate'], x, y, z, ('0x%02X' % taps[k]) if k in taps else '', ('0x%02X' % wakes[k]) if k in wakes else '', ('0x%02X' % acted[k]) if k in acted else ''))
                     for idx, src, kind in rec['marks']:
                         if idx >= len(rec['samples']):
-                            f.write('# %s 0x%02X seen after the last sample\n' % ('wake' if kind else 'tap', src))
+                            f.write('# %s 0x%02X seen after the last sample\n' % (('tap', 'wake', 'acted')[kind] if kind < 3 else 'mark', src))
                 dur = len(rec['samples']) / rec['rate'] if rec['rate'] else 0
-                print('  %s: %s, %s, %d samples = %.1f s at %d Hz, %d tap mark(s), %d wake mark(s)' % (name, rec['kind'], when, len(rec['samples']), dur, rec['rate'], len(taps), len(wakes)))
+                print('  %s: %s, %s, %d samples = %.1f s at %d Hz, %d tap mark(s), %d wake mark(s), acted on %d' % (name, rec['kind'], when, len(rec['samples']), dur, rec['rate'], len(taps), len(wakes), len(acted)))
 
         if mode == 'status':
             await status()

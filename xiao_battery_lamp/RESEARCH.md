@@ -550,6 +550,15 @@ Bench set-up, same caveat as above. Four 30 s recordings at 52 Hz, about ten tap
 
 Also seen: this run's taps were lighter; about a third of them stayed under the 1 g jump and neither detector can see those at this threshold. The threshold is the first thing to tune on the assembled lamp.
 
+## The lamp acts on the wake-up detector (2026-12-22, version `0x0000000F`)
+
+- A tap is now any jolt over the threshold (the sensor's wake-up detector), followed by a hold-off of 500 ms in which further jolts are ignored, because the lamp rings. The sensor's tap detector still runs and can be selected instead.
+- New device functions for rule programs: 8 = detector (1 wake-up, default; 0 the sensor's tap detector), 9 = hold-off in ms (100..3000, 0 = default). `rules/lib/lamp.h`: `lamp_tap_detector()`, `lamp_tap_holdoff_ms()`. Both go back to the defaults when the program is replaced.
+- Recordings have a third kind of mark, 2 = the lamp acted on it as a tap (`acted` column in the CSV, and in `tools/knocks.py`). Snapshots are triggered by the detector in use.
+- **Tested:** a still recording has no marks of any kind. **User on the bench:** "this works much better than it did before". No recording of taps was made with this version, so no counts.
+- **Not done:** telling head taps from table knocks in the lamp's code. It needs the sensor's buffer running all the time (current not measured), and the bench recordings disagree on how well the length of the ringing separates the two. A strong table knock toggles the lamp, as before.
+- Not tested: detector selection and hold-off setting from a program, snapshots with the new trigger.
+
 ## Next steps
 
 1. Record taps and bumps on the assembled lamp, write the offline simulator of the tap detector and validate it against the marks, expose the remaining sensor parameters (timing windows, axis mask).

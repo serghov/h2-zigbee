@@ -35,6 +35,14 @@ H2_INLINE long lamp_poll_ms(long ms)          { return device(4, ms, 0, 0); }
 //          The sensor remembers a tap until it is read, so this is only the reaction time.
 H2_INLINE long lamp_tap_rate(long rate)       { return device(5, rate, 0, 0); }
 H2_INLINE long lamp_tap_check_ms(long ms)     { return device(6, ms, 0, 0); }
+// What counts as a tap. Both go back to the defaults when the program is replaced or erased.
+//   detector: 1 = any jolt over the threshold (the sensor's wake-up detector; the default),
+//             0 = the sensor's own tap detector (rejects jolts that ring on; on this lamp it
+//             misses about half of the real taps).
+//   holdoff:  after a tap, further jolts are ignored for this long, in ms (100..3000;
+//             0 = default 500), so that one knock on a ringing lamp is one tap.
+H2_INLINE long lamp_tap_detector(long which)  { return device(8, which, 0, 0); }
+H2_INLINE long lamp_tap_holdoff_ms(long ms)   { return device(9, ms, 0, 0); }
 // Antenna switch supply: 0 = only while the radio is on (default), 1 = always (for measuring).
 H2_INLINE long lamp_antenna_always(long on)   { return device(7, on, 0, 0); }
 
