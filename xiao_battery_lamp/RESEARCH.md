@@ -370,6 +370,30 @@ So idle is about half a milliamp, roughly 100 days of standby on 1200 mAh, in li
 - **Tested on USB:** bench build flashed, program uploaded (5.9 s), variables 6, 7 and 8 written and read back (2, 150, 2000) and returned to defaults, no faults; then the battery build flashed, program still running.
 - **Not tested:** whether taps still register at the lower sensor rates, and what any of the settings does to the current. An over-the-air update to this version was started by mistake while the lamp was switched off and stopped by the user before the install call; nothing was sent.
 
+## Current against settings (2026-12-22, battery build `0x00000008`, user's multimeter on the 20 mA range, light off, on the bench network)
+
+Settings were applied from the bench through the rule program. The first attempts were lost to restarts (the user holds a meter lead by hand, and a tap to full brightness on the 20 mA range drops the supply), because the demo program sets its variables to defaults at every start; from the third row on, a test copy of the program with the settings as its defaults was uploaded, so they survive restarts. The boot record (`0xFFF4`) showed power-on as the latest cause.
+
+| Sensor rate | Tap check | Idle poll | Reading (mA) | Taps |
+|---|---|---|---|---|
+| 416 Hz | 50 ms | 1 s | 0.4 to 0.6 | work |
+| 416 Hz (unsure the setting held) | 150 ms | 1 s | 0.4 to 0.6, "maybe a bit less at the top" | work |
+| 104 Hz (unsure the setting held) | 150 ms | 1 s | 0.3 to 0.5 | not reported |
+| 52 Hz | 150 ms | 1 s | 0.3 to 0.5 | work |
+| 52 Hz | 1 s (diagnostic only) | 1 s | 0.2 to 0.3 | not tried |
+| 52 Hz | 1 s | 3 s | 0.2 to 0.3, "more to the 0.23 side" | not tried |
+
+What this says:
+
+- **The tap check is the largest adjustable cost, and it is the wake-up that costs, not the sensor**: going from about 7 checks a second to 1 saved roughly 0.15 mA, about 25 µC per check, the equivalent of the processor fully awake for some 5 ms. Reading one register needs far less; the rest is the whole main loop running after every wake-up.
+- The sensor rate matters less than expected (416 to 52 Hz was worth about 0.1 mA together with the slower check), and taps still register at 52 Hz.
+- The idle poll interval hardly matters (1 s to 3 s: a few hundredths of a mA at most).
+- **About 0.2 mA remains with everything slowed down.** Not explained. Suspects: the antenna switch chip, powered permanently from PB05; the ADC or another peripheral keeping a clock running in sleep; the sensor at 52 Hz drawing more than assumed. None checked.
+
+Plan from this: read the tap flag from a short timer interrupt that puts the processor straight back to sleep unless a tap happened (so a 50 to 100 ms check costs little), then look for the 0.2 mA floor with switches that turn one suspect off at a time.
+
+The lamp was left running the last test program: 52 Hz, tap check 1 s, idle poll 3 s. Taps take up to a second to register in that state.
+
 ## Next steps
 
 1. Measure the battery build's current (light off, joined and idle), then tune: tap check interval, sensor rate, idle poll, debug access in sleep, the status tick. Battery reporting over Zigbee (Power Configuration cluster).
