@@ -9,6 +9,7 @@
 #include "sl_power_manager.h"
 #include "lamp_board.h"
 #include "lamp_hw.h"
+#include "h2_build.h"
 
 #define PWM_HZ 1000
 
@@ -233,6 +234,13 @@ void lamp_hw_init(void)
   // Antenna switch powered, onboard antenna selected.
   GPIO_PinModeSet(LAMP_RFSW_SEL_PORT, LAMP_RFSW_SEL_PIN, gpioModePushPull, 0);
   GPIO_PinModeSet(LAMP_RFSW_PWR_PORT, LAMP_RFSW_PWR_PIN, gpioModePushPull, 1);
+#if !H2_BENCH
+  // No console outside bench builds: on battery the USB bridge chip is unpowered, and a
+  // driven transmit pin or a pulled-up receive pin would feed current into it.
+  GPIO->USARTROUTE[0].ROUTEEN = 0;
+  GPIO_PinModeSet(LAMP_CONSOLE_TX_PORT, LAMP_CONSOLE_TX_PIN, gpioModeDisabled, 0);
+  GPIO_PinModeSet(LAMP_CONSOLE_RX_PORT, LAMP_CONSOLE_RX_PIN, gpioModeDisabled, 0);
+#endif
   pwm_init();
   vbat_init();
 }

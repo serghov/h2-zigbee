@@ -4,7 +4,7 @@ Zigbee firmware for a battery desk lamp converted to a Seeed XIAO MG24 Sense (EF
 Hardware notes and the project log are in `RESEARCH.md`; photos in `pics/`.
 
 Zigbee colour-temperature light, sleepy end device; a tap toggles it. Joins any network that is open for joining.
-Build with `./build.sh gen bootloader app` (first time) or `./build.sh app`, flash with `tools/flash.sh bootloader/cmake_gcc/build/base/bootloader.bin cmake_gcc/build/base/xiao_battery_lamp.bin`.
+`./build.sh app` makes the battery build (no console, can sleep); `H2_BENCH=1 ./build.sh app` makes the bench build with the USB serial console. Build with `./build.sh gen bootloader app` (first time) or `./build.sh app`, flash with `tools/flash.sh bootloader/cmake_gcc/build/base/bootloader.bin cmake_gcc/build/base/xiao_battery_lamp.bin`.
 
 ## Tools
 

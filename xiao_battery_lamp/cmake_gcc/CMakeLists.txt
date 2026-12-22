@@ -42,6 +42,14 @@ target_link_options(xiao_battery_lamp PUBLIC
     # Set additional linker flags here
 )
 
+# Bench build: H2_BENCH=1 in the environment keeps the USB serial console (and the bench-only
+# features of ../common, see common/h2_build.h). Without it the build is the one for battery
+# use: no console, so the processor can sleep.
+if(DEFINED ENV{H2_BENCH})
+    target_compile_definitions(slc PUBLIC H2_BENCH=$ENV{H2_BENCH})
+    message(STATUS "H2_BENCH=$ENV{H2_BENCH}")
+endif()
+
 # Link with the content defined in the SLC project
 target_link_libraries(xiao_battery_lamp PRIVATE
     slc

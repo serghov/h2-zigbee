@@ -10,11 +10,12 @@
 #include "h2_rules.h"
 #include "h2_rules_zcl.h"
 #include "h2_variant.h"
+#include "h2_build.h"
 #include "sl_sleeptimer.h"
 #include "nvm3_default.h"
 
 // The OTA build step reads this line (common/create_ota.cmake), hence the shared name.
-#define H2_FIRMWARE_VERSION  0x00000006  // increment for each OTA release
+#define H2_FIRMWARE_VERSION  0x00000007  // increment for each OTA release
 #define LAMP_MANUFACTURER_ID 0x115F      // same as the H2 images, so the same OTA setup serves both
 #define LAMP_IMAGE_TYPE_ID   0x4C50
 
@@ -465,10 +466,12 @@ static bool battery_check(void)
 // ---------------------------------------------------------------- status
 static void status_event_handler(sl_zigbee_af_event_t *event)
 {
+#if H2_BENCH
   int16_t xyz[3] = { 0, 0, 0 };
   lamp_hw_acceleration_mg(xyz);
   sl_zigbee_app_debug_println("battery %lu mV, network state %d, acceleration %d %d %d mg",
                               (unsigned long)lamp_hw_battery_mv(), sl_zigbee_af_network_state(), xyz[0], xyz[1], xyz[2]);
+#endif
   bool recheck = battery_check();
   if (tap_ready && !lamp_hw_tap_configured()) {
     sl_zigbee_app_debug_println("tap sensor lost its set-up: %s", lamp_hw_tap_start(tap_threshold) ? "restored" : "no answer");

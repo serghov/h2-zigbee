@@ -31,7 +31,7 @@
 // <q SL_ZIGBEE_APP_FRAMEWORK_STAY_AWAKE_WHEN_NOT_JOINED> Stay awake when NOT joined
 // <i> Default: TRUE
 // <i> This will force a device to stay awake even when not joined to the network. This is often used for debugging and is not recommended for production devices since it cause the device to consume battery power even when not joined to a ZigBee network.
-#define SL_ZIGBEE_APP_FRAMEWORK_STAY_AWAKE_WHEN_NOT_JOINED   1
+#define SL_ZIGBEE_APP_FRAMEWORK_STAY_AWAKE_WHEN_NOT_JOINED   0
 
 // <q SL_ZIGBEE_APP_FRAMEWORK_USE_BUTTON_TO_STAY_AWAKE> Use button to force wakeup or allow sleep
 // <i> Default: FALSE

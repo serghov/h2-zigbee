@@ -332,9 +332,20 @@ The reviewer found no behaviour change for `h2_dimmer` and `h2_switch` from the 
 
 **To check on the bench** (the reviewer could not tell from the sources): whether the LEDs are fully dark with the gates low and how bright the floating-gate glow at start and during an OTA install is; behaviour as the cell runs down; whether one press of the base switch can count as more than one power-up; whether the leave message goes out before the erase when the lamp is on a network; whether the network survives the larger settings store across an OTA.
 
+## Sleep-capable build (2026-12-22, version `0x00000007`)
+
+- **Accepted by the user:** the glow while the bootloader installs an update; `R2`/`R3` stay empty.
+- **Two builds now**, as on the H2 firmware: `H2_BENCH=1 ./build.sh app` keeps the USB serial console (and the bench-only parts of `common/`); a plain `./build.sh app` is the battery build.
+- **Battery build:** the console does not listen (so the processor may enter deep sleep), its two pins are switched off (on battery they face the unpowered USB bridge chip), an unjoined lamp is no longer kept awake, and the once-a-minute status print with its sensor read is gone (the battery check stays).
+- **Unchanged for now:** tap check every 50 ms, sensor at 416 Hz, idle poll 1 s, 250 ms polling for 3 s after a message, debug access kept available in deep sleep (`SL_POWER_MANAGER_INIT_EMU_EM2_DEBUG_ENABLE 1`), watchdog not counting in deep sleep.
+- **Tested on USB with the battery build:** flashed with `flash_app.sh` (network and program kept); Home Assistant on at 40 % and off answered in 0.5 and 0.7 s; the rule program is still reported running; `probe.sh id` reached the chip three times out of three while it idled; nothing arrives on the console.
+- **Not known:** whether it actually reaches deep sleep, and what it draws. No current has been measured yet.
+
+**Measuring plan (user, multimeter):** in series on `L+` between base and head for what the firmware controls; once at the cell for the base board's own draw. XIAO's USB unplugged. Start on the mA range; for µA, bridge the meter with a jumper while the lamp starts and joins, then remove it; keep the light off on the µA range.
+
 ## Next steps
 
-1. Real sleep and a current measurement (the console and the 50 ms tap poll keep the processor awake now); battery reporting (Power Configuration cluster) and the low-voltage cutoff.
+1. Measure the battery build's current (light off, joined and idle), then tune: tap check interval, sensor rate, idle poll, debug access in sleep, the status tick. Battery reporting over Zigbee (Power Configuration cluster).
 2. Try on battery, by hand: the five-power-cycle erase and its blink pattern, the joined pattern, the 3-minute search window, the start-up settings and the power-on event.
 2. Tap settings as writable attributes; tune them with the lamp assembled. Decide between polled slap detection and the capacitive plate once the cost of polling is measured.
 3. Decide what the lamp takes from `common/` (safe mode, OTA image creation, rules).

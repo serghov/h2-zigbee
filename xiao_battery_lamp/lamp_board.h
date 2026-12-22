@@ -47,6 +47,12 @@
 #define LAMP_FLASH_MISO_PORT gpioPortB
 #define LAMP_FLASH_MISO_PIN  1
 
+// Serial console to the USB bridge chip (USART0). That chip is only powered from USB.
+#define LAMP_CONSOLE_TX_PORT gpioPortA
+#define LAMP_CONSOLE_TX_PIN  8
+#define LAMP_CONSOLE_RX_PORT gpioPortA
+#define LAMP_CONSOLE_RX_PIN  9
+
 // Microphone supply enable (pulled down on the board, so off unless driven high).
 #define LAMP_MIC_EN_PORT    gpioPortC
 #define LAMP_MIC_EN_PIN     8
