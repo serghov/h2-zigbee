@@ -22,7 +22,12 @@
 // <q SL_ZIGBEE_DEBUG_STACK_GROUP_ENABLED> Stack group enabled
 // <i> Default: 1
 // <i> If this option is enabled, prints belonging to the "stack" group shall be included in the build.
-#define SL_ZIGBEE_DEBUG_STACK_GROUP_ENABLED                                     (1)
+// Lamp: debug printing only in bench builds (on battery nothing listens and each character costs time awake)
+#if defined(H2_BENCH) && H2_BENCH
+#define SL_ZIGBEE_DEBUG_STACK_GROUP_ENABLED (1)
+#else
+#define SL_ZIGBEE_DEBUG_STACK_GROUP_ENABLED (0)
+#endif
 
 // <q SL_ZIGBEE_DEBUG_STACK_GROUP_RUNTIME_DEFAULT> Stack group runtime default
 // <i> Default: 1
@@ -32,7 +37,12 @@
 // <q SL_ZIGBEE_DEBUG_CORE_GROUP_ENABLED> Core group enabled
 // <i> Default: 1
 // <i> If this option is enabled, prints belonging to the "core" group shall be included in the build.
-#define SL_ZIGBEE_DEBUG_CORE_GROUP_ENABLED                                      (1)
+// Lamp: debug printing only in bench builds (on battery nothing listens and each character costs time awake)
+#if defined(H2_BENCH) && H2_BENCH
+#define SL_ZIGBEE_DEBUG_CORE_GROUP_ENABLED (1)
+#else
+#define SL_ZIGBEE_DEBUG_CORE_GROUP_ENABLED (0)
+#endif
 
 // <q SL_ZIGBEE_DEBUG_CORE_GROUP_RUNTIME_DEFAULT> Core group runtime default
 // <i> Default: 1
@@ -42,7 +52,12 @@
 // <q SL_ZIGBEE_DEBUG_APP_GROUP_ENABLED> App group enabled
 // <i> Default: 1
 // <i> If this option is enabled, prints belonging to the "app" group shall be included in the build.
-#define SL_ZIGBEE_DEBUG_APP_GROUP_ENABLED                                       (1)
+// Lamp: debug printing only in bench builds (on battery nothing listens and each character costs time awake)
+#if defined(H2_BENCH) && H2_BENCH
+#define SL_ZIGBEE_DEBUG_APP_GROUP_ENABLED (1)
+#else
+#define SL_ZIGBEE_DEBUG_APP_GROUP_ENABLED (0)
+#endif
 
 // <q SL_ZIGBEE_DEBUG_APP_GROUP_RUNTIME_DEFAULT> App group enabled
 // <i> Default: 1
@@ -52,7 +67,12 @@
 // <q SL_ZIGBEE_DEBUG_ZCL_GROUP_ENABLED> ZCL group enabled
 // <i> Default: 1
 // <i> If this option is enabled, prints belonging to the "zcl" group shall be included in the build.
-#define SL_ZIGBEE_DEBUG_ZCL_GROUP_ENABLED                                       (1)
+// Lamp: debug printing only in bench builds (on battery nothing listens and each character costs time awake)
+#if defined(H2_BENCH) && H2_BENCH
+#define SL_ZIGBEE_DEBUG_ZCL_GROUP_ENABLED (1)
+#else
+#define SL_ZIGBEE_DEBUG_ZCL_GROUP_ENABLED (0)
+#endif
 
 // <q SL_ZIGBEE_DEBUG_ZCL_GROUP_RUNTIME_DEFAULT> ZCL group enabled
 // <i> Default: 1

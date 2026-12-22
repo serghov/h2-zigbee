@@ -28,5 +28,16 @@ require_xiao_probe() {
     chmod +x "$OCD_SHIM/openocd"
 }
 ocd() { openocd -c "adapter serial $XIAO_SERIAL" -f interface/cmsis-dap.cfg -f "$OCD_CFG" "$@"; }
-# True if the file is a build of this firmware (the model name is in the image).
-is_lamp_image() { [ -s "$1" ] && grep -q -a "xiao_battery_lamp" "$1"; }
+# Checks the start of an image file: a vector table with the stack pointer in RAM and the reset
+# address between the two given flash addresses.
+vectors_in() {
+    python3 -I -c 'import struct, sys
+sp, pc = struct.unpack("<II", open(sys.argv[1], "rb").read(8))
+sys.exit(0 if 0x20000000 <= sp <= 0x20040000 and int(sys.argv[2], 16) <= pc < int(sys.argv[3], 16) else 1)' "$1" "$2" "$3"
+}
+# True if the file is a raw application image of this firmware: the model name is in it and it
+# starts with a vector table in the application area. The .gbl and .ota files of a build
+# contain the name too, but are not what goes into flash.
+is_lamp_image() { [ -s "$1" ] && grep -q -a "xiao_battery_lamp" "$1" && vectors_in "$1" 0x08006000 0x080C0000; }
+# True if the file starts like a bootloader for this chip.
+is_bootloader_image() { [ -s "$1" ] && vectors_in "$1" 0x08000000 0x08006000; }

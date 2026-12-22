@@ -10,6 +10,7 @@ source:
 - {path: main.c}
 - {path: app.c}
 - {path: lamp_hw.c}
+- {path: lamp_capture.c}
 sdk: {vendor: null, id: simplicity_sdk, version: 2025.6.2}
 toolchain_settings: []
 component:

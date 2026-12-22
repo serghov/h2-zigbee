@@ -10,5 +10,6 @@ require_xiao_probe
 WORK="$H2_DIR/flasher/work-lamp"
 export PATH="$OCD_SHIM:$PATH"
 if [ "$1" = "--full" ]; then exec "$H2_DIR/flasher/flash.sh" --full "$2" "$WORK"; fi
-is_lamp_image "$2" || { echo "$2 does not look like a xiao_battery_lamp application"; exit 1; }
+is_bootloader_image "$1" || { echo "$1 does not look like a bootloader image (.bin)"; exit 1; }
+is_lamp_image "$2" || { echo "$2 does not look like a xiao_battery_lamp application (.bin)"; exit 1; }
 exec "$H2_DIR/flasher/flash.sh" "$1" "$2" "$WORK"

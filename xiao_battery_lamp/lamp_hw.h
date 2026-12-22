@@ -29,6 +29,16 @@ bool lamp_hw_tap_poll(uint8_t *source);          // true if a tap happened since
 bool lamp_hw_tap_configured(void);               // false if the sensor lost its set-up or does not answer
 bool lamp_hw_acceleration_mg(int16_t xyz[3]);
 
+// The sensor's own sample buffer (FIFO), for recording a time series of the acceleration.
+// The sensor fills it at its sample rate (the rate given to lamp_hw_tap_start) and keeps the
+// newest samples when it is full (about 680 of them); the lamp empties it a few times a second.
+bool lamp_hw_fifo_start(void);
+void lamp_hw_fifo_stop(void);
+// Read up to max complete samples (x, y, z each, raw: 0.061 mg per count) into out.
+// Returns the number of samples read, or -1 if the sensor did not answer.
+int lamp_hw_fifo_read(int16_t *out, int max);
+uint16_t lamp_hw_tap_rate_hz(uint8_t rate);      // sample rate in Hz for a rate number 0..3
+
 // Antenna switch supply. gated = powered by the radio itself, only while it receives or
 // transmits (the default); not gated = powered all the time.
 void lamp_hw_rf_switch(bool gated);

@@ -9,13 +9,14 @@
 #include "h2_safe.h"
 #include "h2_rules.h"
 #include "h2_rules_zcl.h"
+#include "lamp_capture.h"
 #include "h2_variant.h"
 #include "h2_build.h"
 #include "sl_sleeptimer.h"
 #include "nvm3_default.h"
 
 // The OTA build step reads this line (common/create_ota.cmake), hence the shared name.
-#define H2_FIRMWARE_VERSION  0x0000000A  // increment for each OTA release
+#define H2_FIRMWARE_VERSION  0x0000000B  // increment for each OTA release
 #define LAMP_MANUFACTURER_ID 0x115F      // same as the H2 images, so the same OTA setup serves both
 #define LAMP_IMAGE_TYPE_ID   0x4C50
 
@@ -39,7 +40,8 @@
 #define NVM3_KEY_LAMP_ERASE  0x0302      // set while an erase of everything is under way
 #define NVM3_KEY_LAMP_TAP    0x0303      // the tap sensor setting (LAMP_ATTR_TAP_SENSOR)
 #define LAMP_ATTR_TAP_SENSOR 0xFFD0      // on the rules cluster: 1 = tap sensor on (default), 0 = off
-#define REJOIN_RETRY_MS      300000      // parent lost and the stack gave up: try again this often
+#define REJOIN_RETRY_MS      300000      // parent lost and the stack gave up: try again this often,
+#define REJOIN_FIRST_MS      30000       // ... after a first try this soon and a second after twice that
 #define POLL_MAX_MS          3000        // longest idle poll a program may ask for (parents drop held messages)
 #define BATTERY_LOW_MV       3200        // below this the light is kept off and the erase gesture is ignored
 #define BATTERY_OK_MV        3400        // ... until the cell is back above this
@@ -54,6 +56,7 @@ static sl_zigbee_af_event_t tap_event, status_event, join_event, fast_poll_event
 static sl_zigbee_af_event_t startup_event, cycles_event, state_save_event, pattern_event, reset_event, fade_event;
 static bool output_ready;          // false until the start-up behaviour is settled: LEDs stay dark
 static bool power_up;              // this start followed a power-up (not an update, crash or reset)
+static bool brown_out;             // this start followed a brown-out: the cell could not hold the load
 static uint32_t join_deadline;     // millisecond tick after which an unjoined lamp stops searching
 static sl_zigbee_af_event_t rejoin_event;
 static bool engine_ready;          // the rule engine has been initialised (not on the erase path)
@@ -201,6 +204,12 @@ static void apply_light(void)
 static void light_switch(uint8_t command)       // ZCL_ON/OFF/TOGGLE_COMMAND_ID
 {
   bool on = (command == ZCL_TOGGLE_COMMAND_ID) ? !light_is_on() : (command == ZCL_ON_COMMAND_ID);
+  if (on && light_level() == 0) {
+    // A cancelled fade of the plugin can leave the level at 0: on would then be dark.
+    uint8_t level = (saved_state_valid && saved_state.level != 0) ? saved_state.level : 254;
+    sl_zigbee_af_write_server_attribute(LAMP_ENDPOINT, ZCL_LEVEL_CONTROL_CLUSTER_ID, ZCL_CURRENT_LEVEL_ATTRIBUTE_ID,
+                                        &level, ZCL_INT8U_ATTRIBUTE_TYPE);
+  }
   // A fade the Level Control plugin is running would switch the light back at its end.
   (void)sl_zigbee_zcl_deactivate_server_tick(LAMP_ENDPOINT, ZCL_LEVEL_CONTROL_CLUSTER_ID);
   local_change = true;
@@ -295,14 +304,22 @@ bool sl_zigbee_af_pre_message_received_cb(sl_zigbee_af_incoming_message_t *msg)
 static sl_sleeptimer_timer_handle_t tap_timer;
 static volatile bool tap_isr_idle;         // the last tap-timer interrupt found nothing to do
 static volatile uint8_t tap_pending_source;
-static volatile bool tap_pending, tap_fault;
+static volatile bool tap_pending, tap_fault, tap_recovered;
+static volatile bool tap_backed_off;      // the timer runs slowly because the sensor was silent
 static volatile uint8_t tap_isr_fails;
 
 static void tap_timer_callback(sl_sleeptimer_timer_handle_t *handle, void *data)
 {
   (void)handle; (void)data;
+  tap_isr_idle = false;
   uint8_t source = 0;
   int r = lamp_hw_tap_poll_isr(&source);
+  if (r >= 0 && tap_backed_off) {
+    // The sensor answers again: have the main loop put the check back to its normal pace.
+    tap_backed_off = false;
+    tap_recovered = true;
+    sl_zigbee_af_event_set_active(&tap_event);
+  }
   if (r == 1) {
     tap_isr_fails = 0;
     tap_pending_source = source;
@@ -319,7 +336,9 @@ static void tap_timer_callback(sl_sleeptimer_timer_handle_t *handle, void *data)
   if (r == 0) {
     tap_isr_fails = 0;
   }
-  tap_isr_idle = true;
+  if (!tap_recovered) {
+    tap_isr_idle = true;
+  }
 }
 
 // Asked by the power manager after an interrupt: may the processor go back to sleep without
@@ -346,18 +365,29 @@ static void tap_timer_set(uint32_t period_ms)
 static void tap_event_handler(sl_zigbee_af_event_t *event)
 {
   sl_zigbee_af_event_set_inactive(event);
+  tap_isr_idle = false;
+  if (tap_recovered) {
+    tap_recovered = false;
+    if (!tap_off) tap_timer_set(tap_poll_ms);
+  }
   if (tap_fault) {
     // The sensor stopped answering: set it up again and check rarely until it is back.
     tap_fault = false;
     if (!tap_off) {
+      // Switch its supply off and on as well: that also frees a sensor that holds the bus.
+      lamp_hw_tap_stop();
+      halCommonDelayMilliseconds(20);
       bool ok = lamp_hw_tap_start(tap_threshold, tap_rate);
       sl_zigbee_app_debug_println("tap sensor not answering: %s", ok ? "set up again" : "still silent");
+      tap_backed_off = !ok;
       tap_timer_set(ok ? tap_poll_ms : TAP_BACKOFF_MS);
+      if (ok) lamp_capture_sensor_changed();
     }
   }
   if (tap_pending) {
     uint8_t source = tap_pending_source;
     tap_pending = false;
+    lamp_capture_tap(source);
     // For a rule program a tap is a click of button 0. Without one, or if it leaves the
     // event alone, the lamp toggles.
     bool handled = h2_rules_event(H2_RULES_SRC_BUTTON0, H2_RULES_EV_SINGLE, source);
@@ -388,18 +418,42 @@ static bool tap_apply(void)
     return false;
   }
   tap_timer_set(tap_poll_ms);
+  lamp_capture_sensor_changed();
   return true;
 }
 
+// For lamp_capture.c
+bool lamp_app_tap_running(void) { return tap_ready && !tap_off; }
+uint8_t lamp_app_tap_rate(void) { return tap_rate; }
+uint8_t lamp_app_tap_threshold(void) { return tap_threshold; }
+uint16_t lamp_app_tap_check_ms(void) { return tap_poll_ms; }
+bool lamp_app_tap_rate_for_recording(bool recording, uint8_t rate)
+{
+  static uint8_t rate_before;
+  if (recording) {
+    rate_before = tap_rate;
+    tap_rate = rate;
+  } else {
+    tap_rate = rate_before;
+  }
+  return tap_apply();
+}
+
 // The lamp's own attributes on the rules cluster (h2_rules_zcl.h).
+int h2_rules_zcl_device_attr_bytes(uint16_t attr_id, uint8_t *out, uint8_t max)
+{
+  return lamp_capture_attr_bytes(attr_id, out, max);
+}
 bool h2_rules_zcl_device_attr_get(uint16_t attr_id, uint32_t *value)
 {
+  if (lamp_capture_attr_get(attr_id, value)) return true;
   if (attr_id != LAMP_ATTR_TAP_SENSOR) return false;
   *value = tap_setting ? 1 : 0;
   return true;
 }
 bool h2_rules_zcl_device_attr_set(uint16_t attr_id, uint32_t value, bool *ok)
 {
+  if (lamp_capture_attr_set(attr_id, value, ok)) return true;
   if (attr_id != LAMP_ATTR_TAP_SENSOR) return false;
   *ok = (value <= 1);
   if (*ok && tap_setting != (value != 0)) {
@@ -554,11 +608,17 @@ void sl_zigbee_af_stack_status_cb(sl_status_t status)
 // would stay unreachable until it is switched off and on.
 static void rejoin_event_handler(sl_zigbee_af_event_t *event)
 {
+  static uint8_t tries;              // consecutive checks that found the lamp without a parent
   if (sl_zigbee_af_network_state() == SL_ZIGBEE_JOINED_NETWORK_NO_PARENT) {
     sl_zigbee_app_debug_println("no parent: trying to rejoin");
     (void)sl_zigbee_af_start_move_cb();
+    if (tries < 255) tries++;
+  } else {
+    tries = 0;
   }
-  sl_zigbee_af_event_set_delay_ms(event, REJOIN_RETRY_MS);
+  // Checked every 30 s. While without a parent: tries after 30 s and 60 s more, then every 5 min.
+  sl_zigbee_af_event_set_delay_ms(event, tries == 0 ? REJOIN_FIRST_MS
+                                         : (tries == 1 ? 2 * REJOIN_FIRST_MS : REJOIN_RETRY_MS));
 }
 
 void sl_zigbee_af_radio_needs_calibrating_cb(void)
@@ -644,6 +704,17 @@ static void status_event_handler(sl_zigbee_af_event_t *event)
                               (unsigned long)lamp_hw_battery_mv(), sl_zigbee_af_network_state(), xyz[0], xyz[1], xyz[2]);
 #endif
   bool recheck = battery_check();
+  if (!tap_ready && !h2_safe_mode_active()) {
+    // The sensor did not answer at start: keep trying, once a minute.
+    lamp_hw_tap_stop();
+    halCommonDelayMilliseconds(20);
+    tap_ready = lamp_hw_tap_start(tap_threshold, tap_rate);
+    if (tap_ready) {
+      tap_off = true;                // tap_apply() decides whether it stays on
+      lamp_hw_tap_stop();
+      (void)tap_apply();
+    }
+  }
   if (tap_ready && !tap_off && !lamp_hw_tap_configured()) {
     sl_zigbee_app_debug_println("tap sensor lost its set-up: %s", lamp_hw_tap_start(tap_threshold, tap_rate) ? "restored" : "no answer");
   }
@@ -680,7 +751,9 @@ static void startup_event_handler(sl_zigbee_af_event_t *event)
   }
   if (!power_up && saved_state_valid) {
     (void)sl_zigbee_zcl_deactivate_server_tick(LAMP_ENDPOINT, ZCL_LEVEL_CONTROL_CLUSTER_ID);
-    bool on = saved_state.on != 0;
+    // After a brown-out the light stays off (level and colour are kept): relighting it would
+    // pull the cell down again, in a loop. A tap or a command switches it on as usual.
+    bool on = saved_state.on != 0 && !brown_out;
     sl_zigbee_af_write_server_attribute(LAMP_ENDPOINT, ZCL_LEVEL_CONTROL_CLUSTER_ID, ZCL_CURRENT_LEVEL_ATTRIBUTE_ID,
                                         &saved_state.level, ZCL_INT8U_ATTRIBUTE_TYPE);
     sl_zigbee_af_write_server_attribute(LAMP_ENDPOINT, ZCL_COLOR_CONTROL_CLUSTER_ID, ZCL_COLOR_CONTROL_COLOR_TEMPERATURE_ATTRIBUTE_ID,
@@ -767,6 +840,7 @@ void sl_zigbee_af_main_init_cb(void)
   // down, and must neither relight the lamp nor count towards the erase gesture.
   uint8_t cause = (uint8_t)(halGetExtendedResetInfo() >> 8);
   power_up = (cause == RESET_POWERON);
+  brown_out = (cause == RESET_BROWNOUT);
   bool safe_mode = h2_safe_boot(H2_FIRMWARE_VERSION);
   h2_safe_start();
 
@@ -793,7 +867,7 @@ void sl_zigbee_af_main_init_cb(void)
     return;
   }
   engine_ready = true;
-  sl_zigbee_af_event_set_delay_ms(&rejoin_event, REJOIN_RETRY_MS);
+  sl_zigbee_af_event_set_delay_ms(&rejoin_event, REJOIN_FIRST_MS);
   sl_zigbee_af_event_set_delay_ms(&cycles_event, CYCLE_SHORT_MS);
 
   uint8_t before[3], after[3];
@@ -814,9 +888,21 @@ void sl_zigbee_af_main_init_cb(void)
   (void)nvm3_readData(nvm3_defaultHandle, NVM3_KEY_LAMP_TAP, &stored_tap, sizeof(stored_tap));
   tap_setting = (stored_tap != 0);
   tap_ready = lamp_hw_tap_start(TAP_THRESHOLD, TAP_RATE);       // also tells whether the sensor is there
+  {
+    // Which build this is, readable over Zigbee (Basic cluster, software build id): a bench
+    // build never sleeps deeply and must not be left on a lamp running from its battery.
+#if H2_BENCH
+    static const uint8_t build_id[] = "\x05" "bench";
+#else
+    static const uint8_t build_id[] = "\x07" "battery";
+#endif
+    sl_zigbee_af_write_server_attribute(LAMP_ENDPOINT, ZCL_BASIC_CLUSTER_ID, ZCL_SW_BUILD_ID_ATTRIBUTE_ID,
+                                        (uint8_t *)build_id, ZCL_CHAR_STRING_ATTRIBUTE_TYPE);
+  }
   sl_zigbee_app_debug_println("\r\nxiao_battery_lamp 0x%08X: battery %lu mV, flash %02X%02X%02X -> %02X%02X%02X, tap sensor %s",
                               H2_FIRMWARE_VERSION, (unsigned long)lamp_hw_battery_mv(),
                               before[0], before[1], before[2], after[0], after[1], after[2], tap_ready ? "ok" : "MISSING");
+  lamp_capture_init();
   h2_rules_init(false);
   // With a rule program, wait until it has had its start-up event (BOOT_EVENT_DELAY_MS).
   // After a restart that was not a power-up the light is put back before the program's

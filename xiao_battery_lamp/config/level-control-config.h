@@ -26,7 +26,7 @@
 // <o SL_ZIGBEE_AF_PLUGIN_LEVEL_CONTROL_MINIMUM_LEVEL> Minimum level <0-255>
 // <i> Default: 0
 // <i> Used to specify device-specific minimum level. Not valid for ZLL devices.
-#define SL_ZIGBEE_AF_PLUGIN_LEVEL_CONTROL_MINIMUM_LEVEL   0
+#define SL_ZIGBEE_AF_PLUGIN_LEVEL_CONTROL_MINIMUM_LEVEL   1
 
 // <o SL_ZIGBEE_AF_PLUGIN_LEVEL_CONTROL_RATE> Maximum transition rate (ticks / second) <0-255>
 // <i> Default: 0

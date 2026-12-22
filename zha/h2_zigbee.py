@@ -118,6 +118,11 @@ class H2Cluster(XiaomiAqaraE1Cluster):
         # variables the installed program declares public exist on the device.
         # Battery lamp only: 1 = the motion sensor is on and a tap works, 0 = sensor off
         tap_sensor = _attr(0xFFD0, t.uint32_t)
+        # Battery lamp only: recording of the motion sensor (zha/tap_capture.py)
+        tap_capture_control = _attr(0xFFD1, t.uint32_t)
+        tap_capture_data = _attr(0xFFD2, HexBytes, "r")
+        tap_capture_info = _attr(0xFFD3, t.uint32_t, "r")
+        tap_capture_uptime = _attr(0xFFD4, t.uint32_t, "r")
         rule_var_0 = _attr(0xFFA0, t.int32s)
         rule_var_1 = _attr(0xFFA1, t.int32s)
         rule_var_2 = _attr(0xFFA2, t.int32s)

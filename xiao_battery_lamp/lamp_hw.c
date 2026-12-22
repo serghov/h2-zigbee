@@ -103,7 +103,13 @@ uint32_t lamp_hw_battery_mv(void)
 // the middle of another.
 static volatile bool imu_busy;
 
+static bool imu_xfer_guarded(uint16_t flags, uint8_t *a, uint16_t alen, uint8_t *b, uint16_t blen, uint32_t guard);
 static bool imu_xfer_raw(uint16_t flags, uint8_t *a, uint16_t alen, uint8_t *b, uint16_t blen)
+{
+  // a stuck bus must not hold the processor for long
+  return imu_xfer_guarded(flags, a, alen, b, blen, 20000u + 400u * (uint32_t)(alen + blen));
+}
+static bool imu_xfer_guarded(uint16_t flags, uint8_t *a, uint16_t alen, uint8_t *b, uint16_t blen, uint32_t guard)
 {
   I2C_TransferSeq_TypeDef seq;
   seq.addr = LAMP_IMU_I2C_ADDR << 1;
@@ -111,7 +117,6 @@ static bool imu_xfer_raw(uint16_t flags, uint8_t *a, uint16_t alen, uint8_t *b, 
   seq.buf[0].data = a; seq.buf[0].len = alen;
   seq.buf[1].data = b; seq.buf[1].len = blen;
   I2C_TransferReturn_TypeDef r = I2C_TransferInit(I2C0, &seq);
-  uint32_t guard = 20000;                                     // a stuck bus must not hold the processor for long
   while (r == i2cTransferInProgress && --guard) {
     r = I2C_Transfer(I2C0);
   }
@@ -122,9 +127,10 @@ static bool imu_xfer_raw(uint16_t flags, uint8_t *a, uint16_t alen, uint8_t *b, 
 }
 static bool imu_xfer(uint16_t flags, uint8_t *a, uint16_t alen, uint8_t *b, uint16_t blen)
 {
+  bool was_busy = imu_busy;
   imu_busy = true;
   bool ok = imu_xfer_raw(flags, a, alen, b, blen);
-  imu_busy = false;
+  imu_busy = was_busy;
   return ok;
 }
 static bool imu_write(uint8_t reg, uint8_t value)
@@ -137,6 +143,8 @@ static bool imu_read(uint8_t reg, uint8_t *data, uint16_t len)
   return imu_xfer(I2C_FLAG_WRITE_READ, &reg, 1, data, len);
 }
 
+static uint8_t fifo_rate_code;       // output data rate field of CTRL1_XL, as last set
+
 // Per rate: CTRL1_XL (output data rate, +-2 g), CTRL6_C (bit 4 = high-performance mode off),
 // INT_DUR2 (quiet and shock windows, which count in samples: about 38 ms shock at every
 // rate except 52 Hz, where the shortest is 77 ms).
@@ -147,7 +155,18 @@ static const uint8_t TAP_RATES[4][3] = {
   { 0x30, 0x10, 0x00 },   // 52 Hz, low-power
 };
 
+static bool tap_setup(uint8_t threshold, uint8_t rate);
+
 bool lamp_hw_tap_start(uint8_t threshold, uint8_t rate)
+{
+  // The tap check in the timer interrupt stays out for the whole set-up, not just each transfer.
+  imu_busy = true;
+  bool ok = tap_setup(threshold, rate);
+  imu_busy = false;
+  return ok;
+}
+
+static bool tap_setup(uint8_t threshold, uint8_t rate)
 {
   if (rate > 3) rate = 0;
   // The sensor and its I2C pull-ups are powered from this pin.
@@ -168,16 +187,19 @@ bool lamp_hw_tap_start(uint8_t threshold, uint8_t rate)
     return false;
   }
   // Tap detection inside the sensor, flag latched until read (ST application note AN5130).
+  fifo_rate_code = (uint8_t)(TAP_RATES[rate][0] >> 4);
   return imu_write(0x15, TAP_RATES[rate][1])                  // CTRL6_C
          && imu_write(0x10, TAP_RATES[rate][0])               // CTRL1_XL
          && imu_write(0x58, 0x8F)                             // TAP_CFG: functions on, tap on X/Y/Z, latched
          && imu_write(0x59, threshold & 0x1F)                 // TAP_THS_6D
          && imu_write(0x5A, TAP_RATES[rate][2])               // INT_DUR2
-         && imu_write(0x5B, 0x00);                            // WAKE_UP_THS: single taps only
+         && imu_write(0x5B, 0x00)                             // WAKE_UP_THS: single taps only
+         && imu_read(0x1C, &who, 1);                          // TAP_SRC: discard a tap latched by the set-up itself
 }
 
 void lamp_hw_tap_stop(void)
 {
+  imu_busy = true;                                            // released by the next lamp_hw_tap_start()
   GPIO->I2CROUTE[0].ROUTEEN = 0;
   GPIO_PinModeSet(LAMP_IMU_SDA_PORT, LAMP_IMU_SDA_PIN, gpioModeDisabled, 0);
   GPIO_PinModeSet(LAMP_IMU_SCL_PORT, LAMP_IMU_SCL_PIN, gpioModeDisabled, 0);
@@ -190,7 +212,8 @@ int lamp_hw_tap_poll_isr(uint8_t *source)
     return -2;
   }
   uint8_t reg = 0x1C, src = 0;                                // TAP_SRC
-  if (!imu_xfer_raw(I2C_FLAG_WRITE_READ, &reg, 1, &src, 1)) {
+  // In the interrupt the wait is kept short: a few milliseconds at most with a stuck bus.
+  if (!imu_xfer_guarded(I2C_FLAG_WRITE_READ, &reg, 1, &src, 1, 1500)) {
     return -1;
   }
   if (!(src & 0x40)) {                                        // bit 6: tap since the last read
@@ -213,6 +236,53 @@ bool lamp_hw_tap_poll(uint8_t *source)
   }
   if (source) *source = src;
   return true;
+}
+
+// ---- sample buffer (FIFO) ---------------------------------------------------------------
+uint16_t lamp_hw_tap_rate_hz(uint8_t rate)
+{
+  static const uint16_t HZ[4] = { 416, 208, 104, 52 };
+  return HZ[rate & 3];
+}
+
+bool lamp_hw_fifo_start(void)
+{
+  // Continuous mode at the accelerometer's own rate, accelerometer data only, no decimation.
+  return imu_write(0x0A, 0x00)                                // FIFO_CTRL5: bypass, which empties it
+         && imu_write(0x12, 0x44)                             // CTRL3_C: block data update, address auto-increment
+         && imu_write(0x08, 0x01)                             // FIFO_CTRL3: accelerometer, no decimation; no gyro
+         && imu_write(0x09, 0x00)                             // FIFO_CTRL4: nothing else
+         && imu_write(0x0A, (uint8_t)((fifo_rate_code << 3) | 0x06));   // FIFO_CTRL5: rate, continuous mode
+}
+
+void lamp_hw_fifo_stop(void)
+{
+  (void)imu_write(0x0A, 0x00);
+}
+
+int lamp_hw_fifo_read(int16_t *out, int max)
+{
+  uint8_t status[2];
+  if (!imu_read(0x3A, status, 2)) {                           // FIFO_STATUS1/2: unread 16-bit words
+    return -1;
+  }
+  int words = status[0] | ((status[1] & 0x07) << 8);
+  int samples = words / 3;
+  if (samples > max) samples = max;
+  int done = 0;
+  while (done < samples) {
+    uint8_t raw[60];                                          // 10 samples per transfer
+    int n = samples - done;
+    if (n > 10) n = 10;
+    if (!imu_read(0x3E, raw, (uint16_t)(n * 6))) {            // FIFO_DATA_OUT_L/H, the address wraps between the two
+      return done > 0 ? done : -1;
+    }
+    for (int i = 0; i < n * 3; i++) {
+      out[done * 3 + i] = (int16_t)(raw[2 * i] | (raw[2 * i + 1] << 8));
+    }
+    done += n;
+  }
+  return done;
 }
 
 // True if the sensor still has the tap set-up (it loses it if its supply dips).

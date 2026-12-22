@@ -443,9 +443,49 @@ The sensor was switched back on (52 Hz) after the last reading. **Not tested:** 
 - **Not tested:** that taps really stop and return with the switch (nobody at the lamp); the program takeover; the battery figure on a resting cell and how it moves as the cell runs down; reporting of battery changes over time.
 - Removing the lamp from ZHA made it leave the network but kept its settings: the demo program was still stored and running after the re-pairing.
 
+## Second independent review (2026-12-22, of commit `9d139e7`, version `0x00000009`) and fixes in `0x0000000B`
+
+A second reviewer read the whole lamp firmware as it stood at version 9, with special attention to the newest code. **Found sound:** the tap check in the timer interrupt (no way found for a tap, Zigbee event, poll, incoming message or timer to be lost or delayed by going back to sleep; the Zigbee hooks force a wake-up whenever an event is due or queued), the busy flag, the watchdog margin, the PRS routing for the antenna switch (the SDK's own front-end utility uses the same signal combination), reset-cause classification, and the rule engine's bounds. It noted that after deep sleep the interrupt runs before clocks are restored, on the 20 MHz RC oscillator, so the I2C bus then runs at about 205 kHz, not 400 kHz; nothing depends on a clock that is not there.
+
+| # | Finding | Status in `0x0000000B` |
+|---|---|---|
+| 1 | "Sensor off" bookkeeping: a program stopped while the sensor was off left it powered with no checks running; a threshold change while off powered it again; the fault path ignored "off" | Already restructured in `0x0000000A` (one function, `tap_apply()`, owns sensor power, set-up and timer); the threshold and fault paths now respect "off" |
+| 2 | After a brown-out reset the lamp put the light back on, which on a weak cell loops (reset, relight, reset) | Fixed: after a brown-out the light stays off, level and colour kept; a tap or command switches it on as usual. Not tested with a weak cell |
+| 3 | A tap or program action inside the Level Control plugin's 0.3 s on/off fade left the brightness wherever the fade was, at worst 0 ("on" but dark) | Fixed three ways: OnOffTransitionTime default 0 (the firmware's own 250 ms fade remains), the plugin's minimum level 1, and switching on locally with level 0 restores the last saved level |
+| 4 | Sensor fault recovery: the slow 2 s check stayed for ever once entered; a sensor that did not answer at start was never tried again; recovery did not cycle the sensor's supply | Fixed: the normal pace returns when the sensor answers again; a missing sensor is retried once a minute; recovery switches its supply off and on. Not tested (needs a fault) |
+| 5 | The "last interrupt was an idle tap check" flag could go stale (harmless today, would swallow one wake-up of a future non-Zigbee interrupt source) | Fixed: cleared at the start of every tap interrupt and in the main-loop handler |
+| 6 | The I2C wait inside the interrupt was bounded by a generous iteration count; sensor set-up ran with the tap timer active | Fixed: a short bound in the interrupt (1500 iterations), and the interrupt stays out for the whole set-up |
+| 7 | Tools: the image check accepted `.gbl` and `.ota` files (they contain the model name); `flash.sh` did not check its bootloader argument | Fixed: images must start with a vector table in the right flash area (checked: `.bin` accepted, `.gbl` and `.ota` refused, bootloader recognised). `flash.sh` still goes through the project's flasher, which writes the vector page first; not changed |
+| 8 | Bench and battery builds cannot be told apart from outside | Partly: the firmware writes "bench" or "battery" to the Basic cluster's software build id at start. **Reading it through ZHA returned an empty string; not working or not refreshed, not looked into.** File names are still the same for both builds |
+| 9 | Debug printing still ran in the battery build (pins off, but every character clocked out) | Fixed: the print groups are compiled out unless `H2_BENCH` |
+
+Also from the reviewer's notes: a tap latched by the sensor's own set-up is now read and discarded; the rejoin retry runs after 30 s, another 60 s, then every 5 minutes (it was a flat 5 minutes).
+
+**Reviewer's open points, not acted on:** the lead time of the radio signals against the antenna switch's supply rise is unverified (equal signal strength at −50 dBm would not show clipped preambles; compare retry counters, and test at a weak link); the battery reading is not synchronised to the PWM and sags under LED load, so the cutoff could trip at full brightness on a half-full cell and cycle; below the cutoff the lamp only darkens the LEDs and keeps drawing its idle current from a cell with no known protection; a crash that recurs after more than 10 s never reaches safe mode; the erase-pending mark can be lost if power is cut inside the 65 ms erase (repeating the gesture recovers).
+
+## Recordings of the motion sensor (2026-12-22, version `0x0000000B`)
+
+For tuning tap detection with the lamp closed: record what the sensor sees, download it over Zigbee, tune offline. The user asked for both kinds, because snapshots around detected taps alone only show what the detector caught.
+
+- **How it records:** the sensor's own sample buffer (FIFO, continuous mode, accelerometer only) fills at the sensor's rate; the lamp empties it every 100 ms. Checked first with a throwaway test: 16 samples for 300 ms at 52 Hz, all about 1 g.
+- **On request:** the next 1 to 20 seconds, at the rate in use or at a chosen one (the sensor, and with it the tap detector, runs at that rate for the recording and returns to its own afterwards). The store holds 4,200 samples: 10 s at 416 Hz, longer at lower rates.
+- **Snapshots** (off by default, lost at a restart): with them on, the buffer runs all the time; at every detected tap the lamp takes what led up to it (up to about 680 samples: 1.6 s at 416 Hz, 13 s at 52 Hz) plus half a second more. The newest ones that fit are kept.
+- **Marks:** where the sensor's detector was seen to fire during a record, late by up to the tap check interval.
+- **Store and read-out:** `lamp_capture.c`/`.h` (format in the header). Attributes on the rules cluster: control `0xFFD1`, data `0xFFD2` (read 48 bytes at a time), info `0xFFD3` (length and checksum), seconds since start `0xFFD4`. The transport (`common/h2_rules_zcl.c`) gained a hook for byte-string device attributes.
+- **Host side:** `zha/tap_capture.py` (run inside the Home Assistant container, like `rules_zha.py`): `status`, `record <seconds> [rate]`, `download`, `snapshots on|off`, `clear`. It writes the store as read plus one CSV per record (time, x, y, z in mg, tap marks).
+
+**Tested on the bench (USB, bench build, lamp lying still):**
+
+| Recording | Result |
+|---|---|
+| 5 s at the rate in use (52 Hz) | 267 samples, 1,622 bytes downloaded in 9 s, checksum ok, magnitude 957 to 992 mg |
+| 4 s at 416 Hz | 1,728 samples (4.2 s), 10,388 bytes in 54 s (about 190 bytes/s), checksum ok, magnitude 947 to 986 mg; the sensor rate was back at 52 Hz afterwards |
+
+Snapshot mode switches on and off (status only). **Not tested:** a recording with actual taps in it, the marks, a snapshot, several snapshots filling the store, a full 10 s at 416 Hz (about 2 minutes to download), recording on battery, what the running buffer costs in current. The offline simulator of the tap detector and the remaining sensor parameters (timing windows, axis mask) are not written.
+
 ## Next steps
 
-1. Measure the battery build's current (light off, joined and idle), then tune: tap check interval, sensor rate, idle poll, debug access in sleep, the status tick. Battery reporting over Zigbee (Power Configuration cluster).
+1. Record taps and bumps on the assembled lamp, write the offline simulator of the tap detector and validate it against the marks, expose the remaining sensor parameters (timing windows, axis mask).
 2. Try on battery, by hand: the five-power-cycle erase and its blink pattern, the joined pattern, the 3-minute search window, the start-up settings and the power-on event.
 2. Tap settings as writable attributes; tune them with the lamp assembled. Decide between polled slap detection and the capacitive plate once the cost of polling is measured.
 3. Decide what the lamp takes from `common/` (safe mode, OTA image creation, rules).

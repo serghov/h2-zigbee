@@ -31,6 +31,12 @@ __attribute__((weak)) bool h2_rules_zcl_device_attr_set(uint16_t attr_id, uint32
   return false;
 }
 
+__attribute__((weak)) int h2_rules_zcl_device_attr_bytes(uint16_t attr_id, uint8_t *out, uint8_t max)
+{
+  (void)attr_id; (void)out; (void)max;
+  return -1;
+}
+
 // Value of an unsigned or boolean ZCL type of 1, 2 or 4 bytes; false for anything else.
 static bool read_unsigned(uint8_t zcl_type, const uint8_t *data, uint16_t len, uint32_t *value)
 {
@@ -132,6 +138,16 @@ bool h2_rules_zcl_message(uint8_t endpoint, uint16_t source_node, const uint8_t 
       appResponseData[appResponseLength++] = n;
       appResponseLength += n;
       continue;
+    }
+    if (appResponseLength + 3 + H2_RULES_ZCL_DEVICE_BYTES_MAX <= limit) {
+      int n = h2_rules_zcl_device_attr_bytes(attr_id, &appResponseData[appResponseLength + 3], H2_RULES_ZCL_DEVICE_BYTES_MAX);
+      if (n >= 0) {
+        appResponseData[appResponseLength++] = ST_SUCCESS;
+        appResponseData[appResponseLength++] = TYPE_OCTET_STRING;
+        appResponseData[appResponseLength++] = (uint8_t)n;
+        appResponseLength += (uint16_t)n;
+        continue;
+      }
     }
     uint32_t value;
     if (h2_rules_attr_get(attr_id, &value) || h2_rules_zcl_device_attr_get(attr_id, &value)) {

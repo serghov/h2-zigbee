@@ -16,5 +16,9 @@ bool h2_rules_zcl_message(uint8_t endpoint, uint16_t source_node, const uint8_t 
 // For a write, *ok says whether the value was accepted.
 bool h2_rules_zcl_device_attr_get(uint16_t attr_id, uint32_t *value);
 bool h2_rules_zcl_device_attr_set(uint16_t attr_id, uint32_t value, bool *ok);
+// Optional: a device attribute read as an octet string (for data read out piece by piece).
+// Writes up to max bytes to out and returns the length; a negative value means "not mine".
+#define H2_RULES_ZCL_DEVICE_BYTES_MAX  50
+int h2_rules_zcl_device_attr_bytes(uint16_t attr_id, uint8_t *out, uint8_t max);
 
 #endif
