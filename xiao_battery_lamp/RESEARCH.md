@@ -559,6 +559,19 @@ Also seen: this run's taps were lighter; about a third of them stayed under the 
 - **Not done:** telling head taps from table knocks in the lamp's code. It needs the sensor's buffer running all the time (current not measured), and the bench recordings disagree on how well the length of the ringing separates the two. A strong table knock toggles the lamp, as before.
 - Not tested: detector selection and hold-off setting from a program, snapshots with the new trigger.
 
+## Current with the wake-up detector and with the sample buffer running (2026-12-22, battery build `0x0000000F`)
+
+User's multimeter in series with the cell, 20 mA range, light off, lamp joined to the bench network, 52 Hz, check every 100 ms, antenna gated.
+
+| State | Reading |
+|---|---|
+| Wake-up detector in use, events routed to INT1, buffer off | 0.12 to 0.3 mA (twice) |
+| The same with the sensor's sample buffer (FIFO) running, i.e. snapshots on | 0.12 to 0.3 mA |
+
+- No difference from `0x00000009` (0.12 to 0.36 mA): neither the detector change, nor the pin routing, nor the running buffer shows at this meter's resolution. The buffer state was read back before and after the reading (on both times, no restart in between).
+- Not measured: the current while the lamp reads the buffer (after an event, or during a recording).
+- **An invalid reading and an unplanned test:** on the first attempt the meter lead was held by hand and the lamp kept restarting (uptime 7 s, buffer setting lost, jumps to about 2 mA on the meter). Five of those restarts in a row were taken as the erase gesture: the lamp left the network and lost its rule program. With joining open on the bench it joined again at the next power-up, and the demo program was loaded again. So erase and rejoin work, and **a poor battery contact can erase the lamp**: the gesture counts any five power-ups that each last under 5 s, with no lower limit, so a contact that chatters for a fraction of a second completes it. Possible hardening, not decided: count a power-up only if it lasted at least a few hundred milliseconds.
+
 ## Next steps
 
 1. Record taps and bumps on the assembled lamp, write the offline simulator of the tap detector and validate it against the marks, expose the remaining sensor parameters (timing windows, axis mask).
