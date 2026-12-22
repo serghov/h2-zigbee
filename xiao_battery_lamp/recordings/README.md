@@ -20,3 +20,5 @@ they say nothing about the settings to use.
 |---|---|
 | `2026-12-22_bench_head_10taps_416hz.csv` | 10 s at 416 Hz, firmware `0x0000000B`: 10 taps on the head, 2 detector marks (the first two taps). |
 | `2026-12-22_bench_head_10taps_416hz_b.csv` | The same again with firmware `0x0000000C` (a skipped tap check is redone by the main loop): 10 taps, 1 detector mark. |
+| `2026-12-22_bench_head_both_detectors_52hz.csv`, `..._table_both_detectors_52hz.csv` | Firmware `0x0000000D`: 30 s at 52 Hz each, about 10 taps on the head / on the table, with marks from the tap detector and the wake-up detector (extra `wake` column). Flags not held by the sensor. |
+| `2026-12-22_bench_head_both_detectors_held_52hz.csv`, `..._table_both_detectors_held_52hz.csv` | The same with firmware `0x0000000E`, which routes both events to the sensor's INT1 pin so that it holds the flags until read. |

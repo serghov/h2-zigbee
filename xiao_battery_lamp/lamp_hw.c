@@ -193,7 +193,15 @@ static bool tap_setup(uint8_t threshold, uint8_t rate)
          && imu_write(0x58, 0x8F)                             // TAP_CFG: functions on, tap on X/Y/Z, latched
          && imu_write(0x59, threshold & 0x1F)                 // TAP_THS_6D
          && imu_write(0x5A, TAP_RATES[rate][2])               // INT_DUR2
-         && imu_write(0x5B, 0x00)                             // WAKE_UP_THS: single taps only
+         && imu_write(0x5B, (uint8_t)((threshold & 0x1F) * 2 > 63 ? 63 : (threshold & 0x1F) * 2))
+                                                              // WAKE_UP_THS: single taps only; wake-up threshold in
+                                                              // 31.25 mg steps, the same level as the tap threshold
+         && imu_write(0x5C, 0x00)                             // WAKE_UP_DUR: one sample over the threshold is enough
+         && imu_write(0x5E, 0x60)                             // MD1_CFG: single tap and wake-up to the INT1 pin. The pin
+                                                              // is not connected on this board; this is an experiment to
+                                                              // see whether the flags are only held until read ("latched")
+                                                              // for events that are routed to a pin
+         && imu_read(0x1B, &who, 1)                           // WAKE_UP_SRC: discard
          && imu_read(0x1C, &who, 1);                          // TAP_SRC: discard a tap latched by the set-up itself
 }
 
@@ -206,35 +214,44 @@ void lamp_hw_tap_stop(void)
   GPIO_PinOutClear(LAMP_IMU_PWR_PORT, LAMP_IMU_PWR_PIN);
 }
 
+static volatile uint8_t wake_source;
+
+uint8_t lamp_hw_wake_source(void)
+{
+  return wake_source;
+}
+
 int lamp_hw_tap_poll_isr(uint8_t *source)
 {
   if (imu_busy) {
     return -2;
   }
-  uint8_t reg = 0x1C, src = 0;                                // TAP_SRC
+  uint8_t reg = 0x1B, src[2] = { 0, 0 };                      // WAKE_UP_SRC, TAP_SRC
   // In the interrupt the wait is kept short: a few milliseconds at most with a stuck bus.
-  if (!imu_xfer_guarded(I2C_FLAG_WRITE_READ, &reg, 1, &src, 1, 1500)) {
+  if (!imu_xfer_guarded(I2C_FLAG_WRITE_READ, &reg, 1, src, 2, 1800)) {
     return -1;
   }
-  if (!(src & 0x40)) {                                        // bit 6: tap since the last read
+  wake_source = src[0];
+  if (!(src[1] & 0x40)) {                                     // bit 6: tap since the last read
     return 0;
   }
-  *source = src;
+  *source = src[1];
   return 1;
 }
 
 bool lamp_hw_tap_poll(uint8_t *source)
 {
-  uint8_t src = 0;
-  if (!imu_read(0x1C, &src, 1)) {                             // TAP_SRC
+  uint8_t src[2] = { 0, 0 };
+  if (!imu_read(0x1B, src, 2)) {                              // WAKE_UP_SRC, TAP_SRC
     if (source) *source = 0xFF;                               // the sensor did not answer
     return false;
   }
-  if (!(src & 0x40)) {                                        // bit 6: tap since the last read
+  wake_source = src[0];
+  if (!(src[1] & 0x40)) {                                     // bit 6: tap since the last read
     if (source) *source = 0;
     return false;
   }
-  if (source) *source = src;
+  if (source) *source = src[1];
   return true;
 }
 

@@ -527,6 +527,29 @@ Two 10 s recordings at 416 Hz, ten taps on the head each, cued by the light (fil
 - **What the evidence now says:** the sensor's tap detector itself rejects most of these taps, more of them at 416 Hz (1 or 2 of 10) than at 52 Hz (5 or 6 of 10). That matches the user's very first report, at 416 Hz: taps "work, but not very reliably". Likely mechanism, not proven: the detector wants one clean jolt that falls back under the threshold within the shock window and stays there through the quiet window; a ringing head re-crosses the threshold and the event is discarded. Lower rates smooth the ringing, which would explain why 52 Hz does better.
 - **Ideas, none tried:** a threshold above the ringing but under the main jolt; the sensor's simpler wake-up function (a plain slope threshold with a minimum duration, no shock or quiet rules), with the lamp telling head from table itself from the buffered samples around the event (the head rings for about 0.2 s, a table knock for well under 0.1 s); marks from both detectors in one recording, to compare them on the same taps.
 
+## The sensor was not holding its flags; wake-up detector compared with the tap detector (2026-12-22, bench)
+
+Bench set-up, same caveat as above. Four 30 s recordings at 52 Hz, about ten taps each (head, table), files in `recordings/`. From `0x0000000D` the sensor's wake-up detector runs next to its tap detector at the same threshold (0.5 g of slope, which is a 1 g jump between two samples) and recordings mark both (mark kind 1 = wake-up; `wake` column in the CSV).
+
+**Finding: without an event routed to an interrupt pin, the sensor does not hold ("latch") the event flag until it is read**, although `TAP_CFG` asks for it (LIR bit). The lamp's check every 100 ms then only sees an event that is in progress at that instant. Evidence:
+
+| | `0x0000000D`: nothing routed | `0x0000000E`: `MD1_CFG` = 0x60 (single tap and wake-up to INT1; the pin is not connected) |
+|---|---|---|
+| Knocks with a jump over 1 g (the wake-up detector must fire) | 14 | 13 |
+| Wake-up seen | 7 | 11 |
+| Delay from the knock to the mark | 19 ms in 5 of 7 | spread from 19 to 96 ms |
+| Tap detector fired on those knocks | 7 | 7 |
+
+- Before the change the tap detector fired on five knocks where no wake-up was seen, which cannot happen if both flags are held.
+- The spread of delays after the change is what a held flag read every 100 ms looks like.
+- The two knocks still missed by the wake-up detector were a single sample over the limit each (jumps of 1.06 g and 1.37 g); not explained, possibly the sensor's internal slope differing from the recorded samples.
+- This also explains the 416 Hz results (1 or 2 taps of 10): an unheld event is eight times shorter there. **All detection counts before `0x0000000E` in this log are affected**, including the user's first impression that taps work "not very reliably", and every "taps work" on the battery measurements was with this fault present.
+- ST documentation found on this is inconclusive (forum threads describe the symptom; none states the rule). Recorded as measured, not as documented.
+
+**Tap detector against wake-up detector, flags held:** on the 13 strong knocks the wake-up detector saw 11, the tap detector 7 (head 3 of 7, table 4 of 6). So the tap detector does reject real taps on this ringing lamp, and it does not reject table knocks. The wake-up detector plus a decision in the lamp's own code remains the plan.
+
+Also seen: this run's taps were lighter; about a third of them stayed under the 1 g jump and neither detector can see those at this threshold. The threshold is the first thing to tune on the assembled lamp.
+
 ## Next steps
 
 1. Record taps and bumps on the assembled lamp, write the offline simulator of the tap detector and validate it against the marks, expose the remaining sensor parameters (timing windows, axis mask).

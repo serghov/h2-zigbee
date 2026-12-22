@@ -36,7 +36,7 @@ def parse(store):
             raise ValueError('bad record at offset %d' % pos)
         raw = struct.unpack_from('<%dh' % (3 * n), store, pos + 20)
         samples = [tuple(round(v * 0.061, 1) for v in raw[3 * i:3 * i + 3]) for i in range(n)]
-        marks = [struct.unpack_from('<HBB', store, pos + 20 + 6 * n + 4 * i)[:2] for i in range(n_marks)]
+        marks = [struct.unpack_from('<HBB', store, pos + 20 + 6 * n + 4 * i) for i in range(n_marks)]
         records.append(dict(kind='snapshot' if kind else 'requested', rate=rate, threshold_mg=threshold * 62.5,
                             check_ms=check * 10, cut_short=bool(flags & 1), uptime_s=uptime, samples=samples, marks=marks))
         pos += length
@@ -119,21 +119,22 @@ async def main():
             if not ok:
                 sys.exit('the data does not match its checksum; not written as CSV')
             for i, rec in enumerate(parse(store)):
-                marks = {idx: src for idx, src in rec['marks']}
+                taps = {idx: src for idx, src, kind in rec['marks'] if kind == 0}
+                wakes = {idx: src for idx, src, kind in rec['marks'] if kind == 1}
                 when = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(fetched - (uptime - rec['uptime_s'])))
                 name = '%s_%d.csv' % (out, i)
                 with open(name, 'w') as f:
                     f.write('# %s record, taken about %s, %d Hz, tap threshold %.0f mg, tap check every %d ms%s\n'
                             % (rec['kind'], when, rec['rate'], rec['threshold_mg'], rec['check_ms'], ', CUT SHORT' if rec['cut_short'] else ''))
-                    f.write('# tap column: the sensor\'s tap source byte where its detector was seen to have fired (late by up to the check interval)\n')
-                    f.write('t_s,x_mg,y_mg,z_mg,tap\n')
+                    f.write('# tap and wake columns: the sensor\'s source byte where its tap detector, or its wake-up detector, was seen to have fired (late by up to the check interval)\n')
+                    f.write('t_s,x_mg,y_mg,z_mg,tap,wake\n')
                     for k, (x, y, z) in enumerate(rec['samples']):
-                        f.write('%.4f,%.1f,%.1f,%.1f,%s\n' % (k / rec['rate'], x, y, z, ('0x%02X' % marks[k]) if k in marks else ''))
-                    for idx, src in rec['marks']:
+                        f.write('%.4f,%.1f,%.1f,%.1f,%s,%s\n' % (k / rec['rate'], x, y, z, ('0x%02X' % taps[k]) if k in taps else '', ('0x%02X' % wakes[k]) if k in wakes else ''))
+                    for idx, src, kind in rec['marks']:
                         if idx >= len(rec['samples']):
-                            f.write('# tap 0x%02X seen after the last sample\n' % src)
+                            f.write('# %s 0x%02X seen after the last sample\n' % ('wake' if kind else 'tap', src))
                 dur = len(rec['samples']) / rec['rate'] if rec['rate'] else 0
-                print('  %s: %s, %s, %d samples = %.1f s at %d Hz, %d tap mark(s)' % (name, rec['kind'], when, len(rec['samples']), dur, rec['rate'], len(rec['marks'])))
+                print('  %s: %s, %s, %d samples = %.1f s at %d Hz, %d tap mark(s), %d wake mark(s)' % (name, rec['kind'], when, len(rec['samples']), dur, rec['rate'], len(taps), len(wakes)))
 
         if mode == 'status':
             await status()

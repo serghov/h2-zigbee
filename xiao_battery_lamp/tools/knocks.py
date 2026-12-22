@@ -1,29 +1,48 @@
 """List the knocks in sensor recordings (CSV files from zha/tap_capture.py): time, size of the
-largest jump between two samples per axis in mg, how long the signal stayed over 500 mg, and
-whether the sensor's own tap detector fired.   usage: knocks.py recording.csv ..."""
-import csv,sys,statistics
+largest jump between two samples per axis in mg, how long the disturbance lasted, and whether
+the sensor's tap detector and its wake-up detector fired.   usage: knocks.py recording.csv ..."""
+import csv, statistics, sys
+
 def load(f):
-    rows=[r for r in csv.reader(l for l in open(f) if not l.startswith('#'))][1:]
-    return [float(r[0]) for r in rows], [[float(r[1]),float(r[2]),float(r[3])] for r in rows], [(float(r[0]),r[4]) for r in rows if r[4]]
+    rows = [r for r in csv.reader(l for l in open(f) if not l.startswith('#'))][1:]
+    t = [float(r[0]) for r in rows]
+    v = [[float(r[1]), float(r[2]), float(r[3])] for r in rows]
+    taps = [(float(r[0]), r[4]) for r in rows if r[4]]
+    wakes = [(float(r[0]), r[5]) for r in rows if len(r) > 5 and r[5]]
+    return t, v, taps, wakes
+
 for f in sys.argv[1:]:
-    t,v,marks=load(f)
-    jax=[[0,0,0]]+[[abs(v[i][k]-v[i-1][k]) for k in range(3)] for i in range(1,len(v))]
-    jump=[max(a) for a in jax]
-    pk=[]
-    for i,j in enumerate(jump):
-        if j<250: continue
-        if pk and t[i]-t[pk[-1]]<0.45:
-            if j>jump[pk[-1]]: pk[-1]=i
-        else: pk.append(i)
-    print('==',f.split('/')[-1],': %d knocks over 250 mg (0.45 s apart or more), %d detector marks'%(len(pk),len(marks)))
-    print('      t    peak     x     y     z   width_over_500mg_ms   detector')
-    used=set(); det_n=0; sizes=[]
+    t, v, taps, wakes = load(f)
+    rate = round((len(t) - 1) / t[-1])
+    jax = [[0, 0, 0]] + [[abs(v[i][k] - v[i - 1][k]) for k in range(3)] for i in range(1, len(v))]
+    jump = [max(a) for a in jax]
+    pk = []
+    for i, j in enumerate(jump):
+        if j < 250:
+            continue
+        if pk and t[i] - t[pk[-1]] < 0.45:
+            if j > jump[pk[-1]]:
+                pk[-1] = i
+        else:
+            pk.append(i)
+    print('== %s: %d Hz, %d knocks over 250 mg (0.45 s apart or more), %d tap marks, %d wake marks'
+          % (f.split('/')[-1], rate, len(pk), len(taps), len(wakes)))
+    print('      t    peak     x     y     z   busy_ms(>200mg)   tap    wake')
+    used = set(); n_tap = n_wake = 0; sizes = []; busy = []
+    half = int(rate * 0.35)
     for i in pk:
-        # how long the signal stays busy around the peak: samples over 500 mg within +-0.25 s
-        w=[k for k in range(max(0,i-13),min(len(t),i+14)) if jump[k]>500]
-        width=(t[w[-1]]-t[w[0]])*1000+19 if w else 0
-        det=[m for m in marks if t[i]-0.06<=m[0]<=t[i]+0.4 and m not in used]
-        for m in det: used.add(m)
-        det_n+=bool(det); sizes.append(jump[i])
-        print('  %6.2f %6.0f %5.0f %5.0f %5.0f        %4.0f             %s'%(t[i],jump[i],jax[i][0],jax[i][1],jax[i][2],width,', '.join(m[1] for m in det)))
-    print('   detected %d of %d; peak sizes: median %.0f, smallest %.0f, largest %.0f mg; unmatched marks %s'%(det_n,len(pk),statistics.median(sizes),min(sizes),max(sizes),[m for m in marks if m not in used]))
+        # how long the disturbance lasts: first to last sample over 200 mg within 0.35 s either side
+        w = [k for k in range(max(0, i - half), min(len(t), i + half + 1)) if jump[k] > 200]
+        width = (t[w[-1]] - t[w[0]]) * 1000 + 1000 / rate if w else 0
+        dt = [m for m in taps if t[i] - 0.06 <= m[0] <= t[i] + 0.4 and ('t', m) not in used]
+        dw = [m for m in wakes if t[i] - 0.06 <= m[0] <= t[i] + 0.4 and ('w', m) not in used]
+        for m in dt: used.add(('t', m))
+        for m in dw: used.add(('w', m))
+        n_tap += bool(dt); n_wake += bool(dw); sizes.append(jump[i]); busy.append(width)
+        print('  %6.2f %6.0f %5.0f %5.0f %5.0f        %4.0f          %-5s  %s'
+              % (t[i], jump[i], jax[i][0], jax[i][1], jax[i][2], width, dt[0][1] if dt else '-', dw[0][1] if dw else '-'))
+    stray_t = [m for m in taps if ('t', m) not in used]; stray_w = [m for m in wakes if ('w', m) not in used]
+    if pk:
+        print('   tap detector %d of %d, wake-up detector %d of %d; size median %.0f mg (%.0f to %.0f); busy median %.0f ms (%.0f to %.0f)'
+              % (n_tap, len(pk), n_wake, len(pk), statistics.median(sizes), min(sizes), max(sizes), statistics.median(busy), min(busy), max(busy)))
+    print('   marks away from any knock: tap %s, wake %s' % (stray_t, stray_w))

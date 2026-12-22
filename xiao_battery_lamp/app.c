@@ -16,7 +16,7 @@
 #include "nvm3_default.h"
 
 // The OTA build step reads this line (common/create_ota.cmake), hence the shared name.
-#define H2_FIRMWARE_VERSION  0x0000000C  // increment for each OTA release
+#define H2_FIRMWARE_VERSION  0x0000000E  // increment for each OTA release
 #define LAMP_MANUFACTURER_ID 0x115F      // same as the H2 images, so the same OTA setup serves both
 #define LAMP_IMAGE_TYPE_ID   0x4C50
 
@@ -307,6 +307,8 @@ static volatile uint8_t tap_pending_source;
 static volatile bool tap_pending, tap_fault, tap_recovered;
 static volatile bool tap_backed_off;      // the timer runs slowly because the sensor was silent
 static volatile bool tap_check_missed;    // a check was skipped because the main code was using the sensor
+static volatile bool wake_pending;        // the wake-up detector fired during a recording
+static volatile uint8_t wake_pending_source;
 static volatile uint8_t tap_isr_fails;
 
 static void tap_timer_callback(sl_sleeptimer_timer_handle_t *handle, void *data)
@@ -320,6 +322,17 @@ static void tap_timer_callback(sl_sleeptimer_timer_handle_t *handle, void *data)
     tap_backed_off = false;
     tap_recovered = true;
     sl_zigbee_af_event_set_active(&tap_event);
+  }
+  if (r >= 0 && (lamp_hw_wake_source() & 0x08) && lamp_capture_recording()) {
+    // The wake-up detector fired. For now it is only noted in a running recording, to compare
+    // it with the tap detector on the same knocks.
+    wake_pending_source = lamp_hw_wake_source();
+    wake_pending = true;
+    sl_zigbee_af_event_set_active(&tap_event);
+    if (r == 0) {
+      tap_isr_fails = 0;
+      return;
+    }
   }
   if (r == 1) {
     tap_isr_fails = 0;
@@ -400,6 +413,14 @@ static void tap_event_handler(sl_zigbee_af_event_t *event)
       tap_pending_source = source;
       tap_pending = true;
     }
+    if (!tap_off && (lamp_hw_wake_source() & 0x08)) {
+      wake_pending_source = lamp_hw_wake_source();
+      wake_pending = true;
+    }
+  }
+  if (wake_pending) {
+    wake_pending = false;
+    lamp_capture_wake(wake_pending_source);
   }
   if (tap_pending) {
     uint8_t source = tap_pending_source;

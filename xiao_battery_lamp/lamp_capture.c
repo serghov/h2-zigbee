@@ -4,7 +4,7 @@
 
 #define STORE_BYTES        (20 + 4200 * 6 + 64)     // one recording of 10 s at 416 Hz
 #define HEADER_BYTES       20
-#define MAX_MARKS          16
+#define MAX_MARKS          64
 #define READ_PERIOD_MS     100
 #define SNAPSHOT_TAIL_MS   500
 #define SNAPSHOT_MAX_SAMPLES 800                    // what the sensor's buffer holds, plus the tail
@@ -22,7 +22,7 @@ static bool snapshots_on;
 static uint16_t rec_samples, rec_max_samples;
 static uint8_t rec_kind, rec_flags;
 static uint32_t rec_end_ms;
-static struct { uint16_t index; uint8_t source; } marks[MAX_MARKS];
+static struct { uint16_t index; uint8_t source; uint8_t kind; } marks[MAX_MARKS];
 static uint8_t mark_count;
 static bool rate_changed;
 
@@ -104,7 +104,7 @@ static void rec_finish(void)
   for (uint8_t i = 0; i < mark_count; i++) {
     wr16(&m[4 * i], marks[i].index);
     m[4 * i + 2] = marks[i].source;
-    m[4 * i + 3] = 0;
+    m[4 * i + 3] = marks[i].kind;
   }
   uint32_t uptime = halCommonGetInt32uMillisecondTick() / 1000u;
   uint16_t check = lamp_app_tap_check_ms() / 10u;
@@ -183,6 +183,7 @@ void lamp_capture_tap(uint8_t source)
     if (mark_count < MAX_MARKS) {
       marks[mark_count].index = rec_samples;
       marks[mark_count].source = source;
+      marks[mark_count].kind = 0;
       mark_count++;
     }
     return;
@@ -195,10 +196,28 @@ void lamp_capture_tap(uint8_t source)
   if (!rec_pull()) return;
   marks[0].index = rec_samples;
   marks[0].source = source;
+  marks[0].kind = 0;
   mark_count = 1;
   rec_end_ms = halCommonGetInt32uMillisecondTick() + SNAPSHOT_TAIL_MS;
   state = SNAPSHOT_TAIL;
   sl_zigbee_af_event_set_delay_ms(&capture_event, READ_PERIOD_MS);
+}
+
+bool lamp_capture_recording(void)
+{
+  return state != IDLE;
+}
+
+void lamp_capture_wake(uint8_t source)
+{
+  if (state == IDLE) return;
+  (void)rec_pull();
+  if (mark_count < MAX_MARKS) {
+    marks[mark_count].index = rec_samples;
+    marks[mark_count].source = source;
+    marks[mark_count].kind = 1;
+    mark_count++;
+  }
 }
 
 void lamp_capture_sensor_changed(void)

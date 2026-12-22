@@ -24,6 +24,11 @@ void lamp_hw_tap_stop(void);                     // sensor unpowered (a diagnost
 // The same check for use in an interrupt handler: returns 1 tap (source set), 0 no tap,
 // -1 sensor did not answer, -2 skipped because the main code is using the sensor right now.
 int lamp_hw_tap_poll_isr(uint8_t *source);
+// The sensor's simpler wake-up detector runs next to its tap detector: any jolt over the
+// same threshold, with no rules about what follows. Both flags are read together; after a
+// check that returned >= 0 this gives the wake-up source byte of that check (bit 3 set = a
+// jolt since the last check, bits 2..0 = which axes), also from the interrupt.
+uint8_t lamp_hw_wake_source(void);
 bool lamp_hw_tap_poll(uint8_t *source);          // true if a tap happened since the last call; on false,
                                                  // *source is 0xFF if the sensor did not answer, else 0
 bool lamp_hw_tap_configured(void);               // false if the sensor lost its set-up or does not answer
