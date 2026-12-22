@@ -27,10 +27,13 @@ H2_INLINE long lamp_poll_ms(long ms)          { return device(4, ms, 0, 0); }
 
 // Power against responsiveness of the tap. Both go back to the defaults when the program is
 // replaced or erased.
-//   rate: 0 = 416 Hz (default, most current), 1 = 208 Hz, 2 = 104 Hz, 3 = 52 Hz low-power.
-//   check: how often the lamp looks whether a tap happened, in ms (20..1000; 0 = default 50).
+//   rate: 0 = 416 Hz (most current), 1 = 208 Hz, 2 = 104 Hz, 3 = 52 Hz low-power (the default);
+//         4 = sensor off, no taps (for measuring).
+//   check: how often the lamp looks whether a tap happened, in ms (20..1000; 0 = default 100).
 //          The sensor remembers a tap until it is read, so this is only the reaction time.
 H2_INLINE long lamp_tap_rate(long rate)       { return device(5, rate, 0, 0); }
 H2_INLINE long lamp_tap_check_ms(long ms)     { return device(6, ms, 0, 0); }
+// Antenna switch supply: 0 = only while the radio is on (default), 1 = always (for measuring).
+H2_INLINE long lamp_antenna_always(long on)   { return device(7, on, 0, 0); }
 
 #endif

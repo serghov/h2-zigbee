@@ -15,7 +15,7 @@
 #include "nvm3_default.h"
 
 // The OTA build step reads this line (common/create_ota.cmake), hence the shared name.
-#define H2_FIRMWARE_VERSION  0x00000008  // increment for each OTA release
+#define H2_FIRMWARE_VERSION  0x00000009  // increment for each OTA release
 #define LAMP_MANUFACTURER_ID 0x115F      // same as the H2 images, so the same OTA setup serves both
 #define LAMP_IMAGE_TYPE_ID   0x4C50
 
@@ -24,7 +24,8 @@
 #define MIREDS_COOL          153         // white LEDs only
 #define MIREDS_WARM          555         // amber LEDs only
 #define TAP_THRESHOLD        8           // 62.5 mg steps
-#define TAP_POLL_MS          50
+#define TAP_POLL_MS          100         // how often the tap flag is read (in a timer interrupt)
+#define TAP_RATE             3           // sensor at 52 Hz low-power: taps register, least current
 #define STATUS_PERIOD_MS     60000
 #define JOIN_RETRY_MS        10000
 #define JOIN_WINDOW_MS       180000      // off a network: look for one this long after power-up or leaving
@@ -56,10 +57,10 @@ static sl_zigbee_af_event_t rejoin_event;
 static bool engine_ready;          // the rule engine has been initialised (not on the erase path)
 static bool battery_low;
 static uint8_t tap_threshold = TAP_THRESHOLD;
-static uint8_t tap_rate;            // lamp_hw_tap_start() rate, 0 = default
+static uint8_t tap_rate = TAP_RATE; // lamp_hw_tap_start() rate
+static bool tap_off;                // sensor switched off by a program (diagnostic)
 static uint16_t tap_poll_ms = TAP_POLL_MS;
 static uint32_t idle_poll_ms = LONG_POLL_MS;
-static uint8_t tap_fails;
 
 // The light as it last was, kept across power loss: the Zigbee plugins overwrite the on/off
 // and level attributes with their start-up settings at every start, power-up or not.
@@ -280,23 +281,75 @@ bool sl_zigbee_af_pre_message_received_cb(sl_zigbee_af_incoming_message_t *msg)
 }
 
 // ---------------------------------------------------------------- tap control
+// The sensor latches a tap until its flag is read. Reading it is done in a sleep-timer
+// interrupt, and if there was no tap the processor goes straight back to sleep
+// (app_sleep_on_isr_exit): waking the whole Zigbee main loop for every check cost about as
+// much as 5 ms of full activity each time. Only a tap, or a sensor that stopped answering,
+// wakes the main loop, through tap_event.
+static sl_sleeptimer_timer_handle_t tap_timer;
+static volatile bool tap_isr_idle;         // the last tap-timer interrupt found nothing to do
+static volatile uint8_t tap_pending_source;
+static volatile bool tap_pending, tap_fault;
+static volatile uint8_t tap_isr_fails;
+
+static void tap_timer_callback(sl_sleeptimer_timer_handle_t *handle, void *data)
+{
+  (void)handle; (void)data;
+  uint8_t source = 0;
+  int r = lamp_hw_tap_poll_isr(&source);
+  if (r == 1) {
+    tap_isr_fails = 0;
+    tap_pending_source = source;
+    tap_pending = true;
+    sl_zigbee_af_event_set_active(&tap_event);
+    return;
+  }
+  if (r == -1 && ++tap_isr_fails >= TAP_FAILS_BEFORE_BACKOFF) {
+    tap_isr_fails = 0;
+    tap_fault = true;
+    sl_zigbee_af_event_set_active(&tap_event);
+    return;
+  }
+  if (r == 0) {
+    tap_isr_fails = 0;
+  }
+  tap_isr_idle = true;
+}
+
+// Asked by the power manager after an interrupt: may the processor go back to sleep without
+// running the main loop? Yes if the interrupt was the tap timer with nothing to report. The
+// Zigbee stack's own hooks still force a wake-up when it has work due.
+sl_power_manager_on_isr_exit_t app_sleep_on_isr_exit(void)
+{
+  if (tap_isr_idle) {
+    tap_isr_idle = false;
+    return SL_POWER_MANAGER_SLEEP;
+  }
+  return SL_POWER_MANAGER_IGNORE;
+}
+
+static void tap_timer_set(uint32_t period_ms)
+{
+  (void)sl_sleeptimer_stop_timer(&tap_timer);
+  if (period_ms != 0) {
+    (void)sl_sleeptimer_start_periodic_timer_ms(&tap_timer, period_ms, tap_timer_callback, NULL, 0,
+                                                SL_SLEEPTIMER_NO_HIGH_PRECISION_HF_CLOCKS_REQUIRED_FLAG);
+  }
+}
+
 static void tap_event_handler(sl_zigbee_af_event_t *event)
 {
-  uint8_t source = 0;
-  bool tapped = lamp_hw_tap_poll(&source);
-  if (!tapped && source == 0xFF) {
-    // The sensor did not answer. After a few misses check rarely and set it up again, so a
-    // stuck bus or a sensor that lost its supply does not keep the processor busy.
-    if (tap_fails < 255) tap_fails++;
-    if (tap_fails >= TAP_FAILS_BEFORE_BACKOFF) {
-      (void)lamp_hw_tap_start(tap_threshold, tap_rate);
-      sl_zigbee_af_event_set_delay_ms(event, TAP_BACKOFF_MS);
-      return;
-    }
-  } else {
-    tap_fails = 0;
+  sl_zigbee_af_event_set_inactive(event);
+  if (tap_fault) {
+    // The sensor stopped answering: set it up again and check rarely until it is back.
+    tap_fault = false;
+    bool ok = lamp_hw_tap_start(tap_threshold, tap_rate);
+    sl_zigbee_app_debug_println("tap sensor not answering: %s", ok ? "set up again" : "still silent");
+    tap_timer_set(ok ? tap_poll_ms : TAP_BACKOFF_MS);
   }
-  if (tapped) {
+  if (tap_pending) {
+    uint8_t source = tap_pending_source;
+    tap_pending = false;
     // For a rule program a tap is a click of button 0. Without one, or if it leaves the
     // event alone, the lamp toggles.
     bool handled = h2_rules_event(H2_RULES_SRC_BUTTON0, H2_RULES_EV_SINGLE, source);
@@ -305,7 +358,6 @@ static void tap_event_handler(sl_zigbee_af_event_t *event)
       light_switch(ZCL_TOGGLE_COMMAND_ID);
     }
   }
-  sl_zigbee_af_event_set_delay_ms(event, tap_poll_ms);
 }
 
 // ---------------------------------------------------------------- rule engine host functions
@@ -334,12 +386,17 @@ void h2_rules_host_max_clicks(uint8_t button, uint8_t clicks, bool wait) { (void
 void h2_rules_host_press_times(uint16_t hold_ms, uint16_t double_ms)
 {
   if (hold_ms == 0 && double_ms == 0) {
-    if ((tap_threshold != TAP_THRESHOLD || tap_rate != 0) && tap_ready) {
+    if ((tap_threshold != TAP_THRESHOLD || tap_rate != TAP_RATE || tap_off) && tap_ready) {
       tap_threshold = TAP_THRESHOLD;
-      tap_rate = 0;
+      tap_rate = TAP_RATE;
+      tap_off = false;
       (void)lamp_hw_tap_start(tap_threshold, tap_rate);
     }
-    tap_poll_ms = TAP_POLL_MS;
+    if (tap_poll_ms != TAP_POLL_MS && tap_ready) {
+      tap_poll_ms = TAP_POLL_MS;
+      tap_timer_set(tap_poll_ms);
+    }
+    lamp_hw_rf_switch(true);
     if (idle_poll_ms != LONG_POLL_MS) {
       idle_poll_ms = LONG_POLL_MS;
       sl_zigbee_af_set_long_poll_interval_ms_cb(idle_poll_ms);
@@ -376,14 +433,31 @@ bool h2_rules_host_device(uint32_t function, int32_t a, int32_t b, int32_t c, in
       idle_poll_ms = (a == 0) ? LONG_POLL_MS : (uint32_t)a;
       sl_zigbee_af_set_long_poll_interval_ms_cb(idle_poll_ms);
       return true;
-    case 5:     // tap sensor rate, 0..3 (lamp_hw.h)
-      if (a < 0 || a > 3 || !tap_ready) return false;
-      if ((uint8_t)a == tap_rate) return true;
+    case 5:     // tap sensor rate, 0..3 (lamp_hw.h); 4 = sensor off (diagnostic, no taps)
+      if (a < 0 || a > 4 || !tap_ready) return false;
+      if (a == 4) {
+        if (!tap_off) {
+          tap_off = true;
+          tap_timer_set(0);
+          lamp_hw_tap_stop();
+        }
+        return true;
+      }
+      if ((uint8_t)a == tap_rate && !tap_off) return true;
       tap_rate = (uint8_t)a;
-      return lamp_hw_tap_start(tap_threshold, tap_rate);
+      tap_off = false;
+      if (!lamp_hw_tap_start(tap_threshold, tap_rate)) return false;
+      tap_timer_set(tap_poll_ms);
+      return true;
     case 6:     // how often the tap flag is read, ms; 0 = default
       if (a != 0 && (a < 20 || a > 1000)) return false;
+      if (((a == 0) ? TAP_POLL_MS : (uint16_t)a) == tap_poll_ms) return true;
       tap_poll_ms = (a == 0) ? TAP_POLL_MS : (uint16_t)a;
+      if (tap_ready && !tap_off) tap_timer_set(tap_poll_ms);
+      return true;
+    case 7:     // antenna switch supply: 0 = only while the radio is on (default), 1 = always (diagnostic)
+      if (a != 0 && a != 1) return false;
+      lamp_hw_rf_switch(a == 0);
       return true;
     default:
       return false;
@@ -486,7 +560,7 @@ static void status_event_handler(sl_zigbee_af_event_t *event)
                               (unsigned long)lamp_hw_battery_mv(), sl_zigbee_af_network_state(), xyz[0], xyz[1], xyz[2]);
 #endif
   bool recheck = battery_check();
-  if (tap_ready && !lamp_hw_tap_configured()) {
+  if (tap_ready && !tap_off && !lamp_hw_tap_configured()) {
     sl_zigbee_app_debug_println("tap sensor lost its set-up: %s", lamp_hw_tap_start(tap_threshold, tap_rate) ? "restored" : "no answer");
   }
   sl_zigbee_af_event_set_delay_ms(event, recheck ? 5000 : STATUS_PERIOD_MS);
@@ -620,7 +694,7 @@ void sl_zigbee_af_main_init_cb(void)
   sl_zigbee_af_event_init(&state_save_event, state_save_event_handler);
   sl_zigbee_af_event_init(&join_event, join_event_handler);
   sl_zigbee_af_event_init(&fast_poll_event, fast_poll_event_handler);
-  sl_zigbee_af_event_init(&tap_event, tap_event_handler);
+  sl_zigbee_af_isr_event_init(&tap_event, tap_event_handler);     // set from the tap timer interrupt
   sl_zigbee_af_event_init(&status_event, status_event_handler);
   sl_zigbee_af_event_init(&rejoin_event, rejoin_event_handler);
   saved_state_valid = nvm3_readData(nvm3_defaultHandle, NVM3_KEY_LAMP_STATE, &saved_state, sizeof(saved_state)) == ECODE_NVM3_OK;
@@ -652,7 +726,7 @@ void sl_zigbee_af_main_init_cb(void)
     return;
   }
 
-  tap_ready = lamp_hw_tap_start(TAP_THRESHOLD, 0);
+  tap_ready = lamp_hw_tap_start(TAP_THRESHOLD, TAP_RATE);
   sl_zigbee_app_debug_println("\r\nxiao_battery_lamp 0x%08X: battery %lu mV, flash %02X%02X%02X -> %02X%02X%02X, tap sensor %s",
                               H2_FIRMWARE_VERSION, (unsigned long)lamp_hw_battery_mv(),
                               before[0], before[1], before[2], after[0], after[1], after[2], tap_ready ? "ok" : "MISSING");
@@ -663,7 +737,7 @@ void sl_zigbee_af_main_init_cb(void)
   sl_zigbee_af_event_set_delay_ms(&startup_event, 1);
 
   if (tap_ready) {
-    sl_zigbee_af_event_set_delay_ms(&tap_event, TAP_POLL_MS);
+    tap_timer_set(tap_poll_ms);
   }
   sl_zigbee_af_event_set_delay_ms(&status_event, 5000);
 }

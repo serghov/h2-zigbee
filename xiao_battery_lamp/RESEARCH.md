@@ -394,6 +394,24 @@ Plan from this: read the tap flag from a short timer interrupt that puts the pro
 
 The lamp was left running the last test program: 52 Hz, tap check 1 s, idle poll 3 s. Taps take up to a second to register in that state.
 
+## Tap check in a timer interrupt, antenna switch powered by the radio (2026-12-22, version `0x00000009`)
+
+**Tap check.** A periodic sleep timer (100 ms by default) reads the sensor's latched tap flag in its interrupt callback (`lamp_hw_tap_poll_isr()`, I2C now at 400 kHz). With nothing to report, `app_sleep_on_isr_exit()` tells the power manager to go back to sleep without running the main loop; the Zigbee stack's own hooks still force a wake-up when it has work due. A tap, or ten failed reads in a row, sets an interrupt-safe framework event that does the rest in the main loop. A flag keeps the interrupt from starting a transfer while the main code is talking to the sensor. The timer is started with the "no precise clock needed" flag so the power manager does not wake early for it. Default sensor rate is now 52 Hz.
+
+**Antenna switch.** The switch chip's supply pin (PB05) is now driven by the radio in hardware: the radio's receiver-on and transmitter-on signals (`RACL_LNAEN`, `RACL_PAEN`) are combined on two PRS channels and routed to the pin, so the chip is powered only while the radio is on, also in sleep, with no code running. `lamp_hw_rf_switch(false)` puts the pin back to always high.
+
+**Other:** the ADC is disabled between battery readings.
+
+**New settings for rule programs** (`rules/lib/lamp.h`): sensor rate 4 = sensor off (diagnostic), `lamp_antenna_always()` (diagnostic). The demo program has a tenth public variable for the antenna switch; its defaults are now 52 Hz and 100 ms (1048 bytes).
+
+**Tested on USB:**
+
+- Bench build: program uploaded (7.4 s); 12 of 12 on/off commands from Home Assistant accepted (0.5 s when sent close together, 1.3 s after a pause, as expected with a 1 s poll); the lamp stayed on the network; no faults.
+- Link quality as the coordinator sees the lamp, switching the antenna setting twice each way: always on −51/−50/−50/−50 dBm, gated −49/−50/−50/−50 dBm. No difference, so powering the switch from the radio costs nothing measurable on transmit. (It read −38 dBm in the morning with the lamp lying open somewhere else; not comparable.) Receive sensitivity was not measured separately; commands arrive.
+- Battery build flashed: program running, settings read back 52 Hz / 100 ms / 1000 ms / gated, Home Assistant on and off accepted, debug probe reaches the chip three times out of three.
+
+**Not tested:** taps with the interrupt-based check (nobody tapped the lamp since), the sensor-fault path, the sensor-off setting, and the current. That is the next measurement.
+
 ## Next steps
 
 1. Measure the battery build's current (light off, joined and idle), then tune: tap check interval, sensor rate, idle poll, debug access in sleep, the status tick. Battery reporting over Zigbee (Power Configuration cluster).

@@ -5,6 +5,7 @@
 #include "em_timer.h"
 #include "em_i2c.h"
 #include "em_iadc.h"
+#include "em_prs.h"
 #include "sl_udelay.h"
 #include "sl_power_manager.h"
 #include "lamp_board.h"
@@ -79,23 +80,30 @@ static void vbat_init(void)
   IADC_init(IADC0, &init, &configs);
   IADC_initSingle(IADC0, &single, &input);
   GPIO->CDBUSALLOC |= GPIO_CDBUSALLOC_CDEVEN0_ADC0;           // PD04 is an even pin on the C/D bus
+  IADC0->EN_CLR = IADC_EN_EN;
 }
 
 uint32_t lamp_hw_battery_mv(void)
 {
   GPIO_PinOutSet(LAMP_VBAT_EN_PORT, LAMP_VBAT_EN_PIN);
+  IADC0->EN_SET = IADC_EN_EN;
   sl_udelay_wait(3000);
   IADC_command(IADC0, iadcCmdStartSingle);
   uint32_t guard = 100000;
   while (!(IADC0->STATUS & IADC_STATUS_SINGLEFIFODV) && --guard) {
   }
   uint32_t raw = guard ? IADC_pullSingleFifoResult(IADC0).data : 0;
+  IADC0->EN_CLR = IADC_EN_EN;                                 // off between readings, so nothing of it runs in sleep
   GPIO_PinOutClear(LAMP_VBAT_EN_PORT, LAMP_VBAT_EN_PIN);
   return raw * 2u * 2420u / 4095u;                            // the divider halves the cell voltage
 }
 
 // ---------------------------------------------------------------- motion sensor
-static bool imu_xfer(uint16_t flags, uint8_t *a, uint16_t alen, uint8_t *b, uint16_t blen)
+// Set while a transfer runs, so the tap check in the timer interrupt does not start one in
+// the middle of another.
+static volatile bool imu_busy;
+
+static bool imu_xfer_raw(uint16_t flags, uint8_t *a, uint16_t alen, uint8_t *b, uint16_t blen)
 {
   I2C_TransferSeq_TypeDef seq;
   seq.addr = LAMP_IMU_I2C_ADDR << 1;
@@ -111,6 +119,13 @@ static bool imu_xfer(uint16_t flags, uint8_t *a, uint16_t alen, uint8_t *b, uint
     I2C0->CMD = I2C_CMD_ABORT;
   }
   return r == i2cTransferDone;
+}
+static bool imu_xfer(uint16_t flags, uint8_t *a, uint16_t alen, uint8_t *b, uint16_t blen)
+{
+  imu_busy = true;
+  bool ok = imu_xfer_raw(flags, a, alen, b, blen);
+  imu_busy = false;
+  return ok;
 }
 static bool imu_write(uint8_t reg, uint8_t value)
 {
@@ -145,6 +160,7 @@ bool lamp_hw_tap_start(uint8_t threshold, uint8_t rate)
   GPIO->I2CROUTE[0].SCLROUTE = (LAMP_IMU_SCL_PORT << _GPIO_I2C_SCLROUTE_PORT_SHIFT) | (LAMP_IMU_SCL_PIN << _GPIO_I2C_SCLROUTE_PIN_SHIFT);
   GPIO->I2CROUTE[0].ROUTEEN = GPIO_I2C_ROUTEEN_SDAPEN | GPIO_I2C_ROUTEEN_SCLPEN;
   I2C_Init_TypeDef init = I2C_INIT_DEFAULT;
+  init.freq = I2C_FREQ_FAST_MAX;                              // 400 kHz: the tap check is a third as long
   I2C_Init(I2C0, &init);
 
   uint8_t who = 0;
@@ -158,6 +174,30 @@ bool lamp_hw_tap_start(uint8_t threshold, uint8_t rate)
          && imu_write(0x59, threshold & 0x1F)                 // TAP_THS_6D
          && imu_write(0x5A, TAP_RATES[rate][2])               // INT_DUR2
          && imu_write(0x5B, 0x00);                            // WAKE_UP_THS: single taps only
+}
+
+void lamp_hw_tap_stop(void)
+{
+  GPIO->I2CROUTE[0].ROUTEEN = 0;
+  GPIO_PinModeSet(LAMP_IMU_SDA_PORT, LAMP_IMU_SDA_PIN, gpioModeDisabled, 0);
+  GPIO_PinModeSet(LAMP_IMU_SCL_PORT, LAMP_IMU_SCL_PIN, gpioModeDisabled, 0);
+  GPIO_PinOutClear(LAMP_IMU_PWR_PORT, LAMP_IMU_PWR_PIN);
+}
+
+int lamp_hw_tap_poll_isr(uint8_t *source)
+{
+  if (imu_busy) {
+    return -2;
+  }
+  uint8_t reg = 0x1C, src = 0;                                // TAP_SRC
+  if (!imu_xfer_raw(I2C_FLAG_WRITE_READ, &reg, 1, &src, 1)) {
+    return -1;
+  }
+  if (!(src & 0x40)) {                                        // bit 6: tap since the last read
+    return 0;
+  }
+  *source = src;
+  return 1;
 }
 
 bool lamp_hw_tap_poll(uint8_t *source)
@@ -232,6 +272,38 @@ void lamp_hw_flash_power_down(uint8_t id_before[3], uint8_t id_after[3])
   GPIO_PinModeSet(LAMP_FLASH_MISO_PORT, LAMP_FLASH_MISO_PIN, gpioModeDisabled, 0);
 }
 
+// ---------------------------------------------------------------- antenna switch
+// The switch chip is powered from a pin. The radio has two signals that are high exactly
+// while its receiver or its transmitter is on; their OR is routed to that pin in hardware
+// (PRS), so the switch is powered only then, also in sleep, with no code involved.
+static int prs_rx = -1, prs_any = -1;
+
+void lamp_hw_rf_switch(bool gated)
+{
+  if (gated && prs_any < 0) {
+    CMU_ClockEnable(cmuClock_PRS, true);
+    prs_rx = PRS_GetFreeChannel(prsTypeAsync);
+    if (prs_rx >= 0) {
+      PRS_ConnectSignal((unsigned)prs_rx, prsTypeAsync, prsSignalRACL_LNAEN);
+      prs_any = PRS_GetFreeChannel(prsTypeAsync);
+    }
+    if (prs_any >= 0) {
+      PRS_ConnectSignal((unsigned)prs_any, prsTypeAsync, prsSignalRACL_PAEN);
+      PRS_Combine((unsigned)prs_any, (unsigned)prs_rx, prsLogic_A_OR_B);
+    }
+  }
+  // Only asynchronous channels 0 to 5 can be routed to port B.
+  if (gated && prs_any >= 0 && prs_any <= 5) {
+    GPIO_PinModeSet(LAMP_RFSW_PWR_PORT, LAMP_RFSW_PWR_PIN, gpioModePushPull, 0);
+    PRS_PinOutput((unsigned)prs_any, prsTypeAsync, LAMP_RFSW_PWR_PORT, LAMP_RFSW_PWR_PIN);
+  } else {
+    if (prs_any >= 0) {
+      GPIO->PRSROUTE[0].ROUTEEN &= ~(1u << (prs_any + _GPIO_PRS_ROUTEEN_ASYNCH0PEN_SHIFT));   // pin back to plain GPIO
+    }
+    GPIO_PinModeSet(LAMP_RFSW_PWR_PORT, LAMP_RFSW_PWR_PIN, gpioModePushPull, 1);
+  }
+}
+
 // ---------------------------------------------------------------- start
 void lamp_hw_init(void)
 {
@@ -243,9 +315,9 @@ void lamp_hw_init(void)
   GPIO_PinModeSet(LAMP_USERLED_PORT, LAMP_USERLED_PIN, gpioModePushPull, 1);
   // Microphone supply off (the board also pulls this low).
   GPIO_PinModeSet(LAMP_MIC_EN_PORT, LAMP_MIC_EN_PIN, gpioModePushPull, 0);
-  // Antenna switch powered, onboard antenna selected.
+  // Onboard antenna selected; the switch powered only while the radio is on.
   GPIO_PinModeSet(LAMP_RFSW_SEL_PORT, LAMP_RFSW_SEL_PIN, gpioModePushPull, 0);
-  GPIO_PinModeSet(LAMP_RFSW_PWR_PORT, LAMP_RFSW_PWR_PIN, gpioModePushPull, 1);
+  lamp_hw_rf_switch(true);
 #if !H2_BENCH
   // No console outside bench builds: on battery the USB bridge chip is unpowered, and a
   // driven transmit pin or a pulled-up receive pin would feed current into it.

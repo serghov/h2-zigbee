@@ -20,10 +20,18 @@ uint32_t lamp_hw_battery_mv(void);
 //   0 = 416 Hz high-performance (about 150 uA by the datasheet), 1 = 208 Hz, 2 = 104 Hz,
 //   3 = 52 Hz low-power (a few tens of uA).
 bool lamp_hw_tap_start(uint8_t threshold, uint8_t rate);   // threshold in 62.5 mg steps
+void lamp_hw_tap_stop(void);                     // sensor unpowered (a diagnostic: no taps)
+// The same check for use in an interrupt handler: returns 1 tap (source set), 0 no tap,
+// -1 sensor did not answer, -2 skipped because the main code is using the sensor right now.
+int lamp_hw_tap_poll_isr(uint8_t *source);
 bool lamp_hw_tap_poll(uint8_t *source);          // true if a tap happened since the last call; on false,
                                                  // *source is 0xFF if the sensor did not answer, else 0
 bool lamp_hw_tap_configured(void);               // false if the sensor lost its set-up or does not answer
 bool lamp_hw_acceleration_mg(int16_t xyz[3]);
+
+// Antenna switch supply. gated = powered by the radio itself, only while it receives or
+// transmits (the default); not gated = powered all the time.
+void lamp_hw_rf_switch(bool gated);
 
 // External SPI flash: read its ID, send it to deep power-down, read again.
 void lamp_hw_flash_power_down(uint8_t id_before[3], uint8_t id_after[3]);
