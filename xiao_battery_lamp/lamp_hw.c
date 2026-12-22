@@ -198,9 +198,9 @@ static bool tap_setup(uint8_t threshold, uint8_t rate)
                                                               // 31.25 mg steps, the same level as the tap threshold
          && imu_write(0x5C, 0x00)                             // WAKE_UP_DUR: one sample over the threshold is enough
          && imu_write(0x5E, 0x60)                             // MD1_CFG: single tap and wake-up to the INT1 pin. The pin
-                                                              // is not connected on this board; this is an experiment to
-                                                              // see whether the flags are only held until read ("latched")
-                                                              // for events that are routed to a pin
+                                                              // is not connected on this board, but without this the
+                                                              // sensor does not hold the flags until they are read
+                                                              // (measured, see RESEARCH.md)
          && imu_read(0x1B, &who, 1)                           // WAKE_UP_SRC: discard
          && imu_read(0x1C, &who, 1);                          // TAP_SRC: discard a tap latched by the set-up itself
 }
