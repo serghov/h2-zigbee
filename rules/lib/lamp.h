@@ -43,6 +43,20 @@ H2_INLINE long lamp_tap_check_ms(long ms)     { return device(6, ms, 0, 0); }
 //             0 = default 500), so that one knock on a ringing lamp is one tap.
 H2_INLINE long lamp_tap_detector(long which)  { return device(8, which, 0, 0); }
 H2_INLINE long lamp_tap_holdoff_ms(long ms)   { return device(9, ms, 0, 0); }
+// Judging a jolt in the program, from the raw samples.
+//   lamp_jolt_window(ms): from now on, after each jolt the lamp waits ms (20..2000) and then
+//     raises H2_EV_JOLT (source H2_SRC_BUTTON(0)) with ev->value = the number of samples in the
+//     window: the latest samples, at most 128, ending now. So the jolt itself is about
+//     (ms + up to one tap check) before the end. 0 switches this off again (the default):
+//     a jolt is then a tap at once. The lamp reacts ms later than without it.
+//     The value can be 0: the lamp could not get the samples. Treat that as a tap.
+//   lamp_jolt_sample(i, axis): sample i of the window in mg; 0 = the oldest; axis 0 x, 1 y, 2 z.
+//   lamp_jolt_rate(): samples per second.
+//   Return 0 from H2_EV_JOLT and the jolt counts as a tap (H2_EV_SINGLE follows, or the lamp
+//   toggles); return 1 and nothing more happens.
+H2_INLINE long lamp_jolt_window(long ms)            { return device(10, ms, 0, 0); }
+H2_INLINE long lamp_jolt_sample(long i, long axis)  { return device(11, i, axis, 0); }
+H2_INLINE long lamp_jolt_rate(void)                 { return device(12, 0, 0, 0); }
 // Antenna switch supply: 0 = only while the radio is on (default), 1 = always (for measuring).
 H2_INLINE long lamp_antenna_always(long on)   { return device(7, on, 0, 0); }
 

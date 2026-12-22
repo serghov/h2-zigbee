@@ -25,7 +25,11 @@
 #define STORE_OBJECT_OVERHEAD 8
 #define MAX_CHUNKS            ((H2_RULES_MAX_BYTES + CHUNK_BYTES - 1) / CHUNK_BYTES)
 
+#ifdef H2_RULES_BUDGET_INSTRUCTIONS         // a variant may set its own in h2_variant.h
+#define BUDGET_INSTRUCTIONS   H2_RULES_BUDGET_INSTRUCTIONS
+#else
 #define BUDGET_INSTRUCTIONS   4000         // per event
+#endif
 #define BUDGET_MESSAGES       8            // radio messages per event
 #define BUDGET_ACTIONS        16     // relay, level, LED, log and gesture calls per event
 #define TIMER_MIN_MS          50
@@ -229,12 +233,21 @@ __attribute__((weak)) bool h2_rules_host_device(uint32_t function, int32_t a, in
   return false;
 }
 
+// A device function that only reads (no hardware driven, nothing printed) does not count as
+// an action. The device says which ones those are.
+__attribute__((weak)) bool h2_rules_host_device_reads_only(uint32_t function)
+{
+  (void)function;
+  return false;
+}
+
 static uint64_t helper(h2_bpf_vm_t *m, uint32_t id, const uint64_t a[5], bool *ok)
 {
   // Host functions that drive hardware or print are limited per event, like radio
   // messages: an event must stay short however the program loops, or it would starve
   // the watchdog.
-  if (id == 1 || id == 3 || id == 6 || id == 7 || id == 12 || id == 13 || id == 20) {
+  if (id == 1 || id == 3 || id == 6 || id == 7 || id == 12 || id == 13
+      || (id == 20 && !h2_rules_host_device_reads_only((uint32_t)a[0]))) {
     if (actions_left == 0) return (uint64_t)-1;
     actions_left--;
   }
@@ -438,6 +451,11 @@ static bool run_event(uint8_t source, uint8_t type, int32_t value, uint16_t clus
   vm.region_count = 1;
   vm.helper = helper;
   vm.budget = BUDGET_INSTRUCTIONS;
+#ifdef H2_RULES_BUDGET_INSTRUCTIONS
+  // With a raised budget several long events can follow each other in one pass of the main
+  // loop, and the watchdog is only fed once per pass.
+  halResetWatchdog();
+#endif
 
   running = true;
   in_reaction = reaction || (type == H2_RULES_EV_REPORT) || (type == H2_RULES_EV_LOST)

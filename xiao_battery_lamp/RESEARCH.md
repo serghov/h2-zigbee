@@ -572,6 +572,35 @@ User's multimeter in series with the cell, 20 mA range, light off, lamp joined t
 - Not measured: the current while the lamp reads the buffer (after an event, or during a recording).
 - **An invalid reading and an unplanned test:** on the first attempt the meter lead was held by hand and the lamp kept restarting (uptime 7 s, buffer setting lost, jumps to about 2 mA on the meter). Five of those restarts in a row were taken as the erase gesture: the lamp left the network and lost its rule program. With joining open on the bench it joined again at the next power-up, and the demo program was loaded again. So erase and rejoin work, and **a poor battery contact can erase the lamp**: the gesture counts any five power-ups that each last under 5 s, with no lower limit, so a contact that chatters for a fraction of a second completes it. Possible hardening, not decided: count a power-up only if it lasted at least a few hundred milliseconds.
 
+## Version `0x00000010`: erase gesture needs 250 ms of on-time; a rule program can judge a jolt from raw samples; third review (2026-12-22)
+
+**Erase gesture.** A power-up is counted only once the lamp has been on for 250 ms (`CYCLE_MIN_MS`, counted from the application's start, so a little more in real time). The fifth one marks the erase and restarts; the erase then runs from a clean start (the path of an interrupted erase). User's decision after a chattering meter lead erased the lamp. **Not tested yet.**
+
+**Jolts judged by a rule program (user's decision: raw samples first, compress once the algorithm is known).**
+- `lamp_jolt_window(ms)` (device function 10): after each jolt the lamp waits `ms` (20..2000), fetches the sensor's buffer and raises `H2_EV_JOLT` (19, source button 0) with the number of samples in the window: the latest samples, at most 128. `lamp_jolt_sample(i, axis)` (11) gives one in mg, `lamp_jolt_rate()` (12) the rate. Return 0 = a tap (`H2_EV_SINGLE` follows), 1 = ignored. While this is on the sensor's buffer runs all the time, and the lamp reacts `ms` later.
+- Instruction budget per event on the lamp: 60,000 (`H2_RULES_BUDGET_INSTRUCTIONS` in `h2_variant.h`; the switches keep 4,000). The watchdog is fed at the start of each event when the budget is raised. Device functions that only read (2, 11, 12) do not count against the 16 actions per event (`h2_rules_host_device_reads_only`).
+- Recordings: mark kind 3 = a program judged the jolt and ignored it (`taken` column).
+- `rules/examples/lamp_tap_filter.c` (2,288 bytes): the demo's steps plus a filter that counts "busy" samples (jump over a level) in the part of the window that belongs to the jolt. Limits and the last jolt's measurements are public variables: 6 wait ms, 7 busy level mg, 8 and 9 busy samples at least / at most (0 = no limit; both 0 at start, so it only measures), 10 last peak, 11 last busy, 12 samples looked at, 13 tap or not, 14 jolts judged.
+
+**Third independent review** (changes since `1a39a72`). No path found that leaves a closed lamp unrecoverable. Findings and what was done:
+
+| Finding | Status |
+|---|---|
+| Sample reads counted as actions (16 per event): a program got about 5 samples, then -1 | Fixed (see above) |
+| Window stale after the sensor was set up again (buffer not restarted), or when the read fails | Fixed: buffer restarted in the status path and at the end of a record; no new samples = empty window, buffer restarted; the example program lets a jolt pass if it gets fewer than 8 samples |
+| Reading a full or overrun buffer never exercised; count may wrap, x/y/z may lose alignment | `lamp_hw_fifo_read` now uses the pattern registers to realign and takes "count 0 but not empty and full/overrun" as full. Tested once, see below |
+| Several long events in one pass against the 8 s watchdog | Watchdog fed per event |
+| A failed set-up in `tap_apply()` left taps dead | Retries at the back-off pace |
+| Stale wake-up byte after a failed read | Cleared |
+| Rate left wrong if a program is replaced during a recording at another rate | Not fixed (narrow; a restart clears it) |
+| The gesture now needs the main loop alive at 250 ms: with a hang earlier than that, quick power cycles do not count; leave the lamp on for about 32 s (four watchdog resets) to reach safe mode, where the gesture works | Known, accepted |
+| Erase with a weak cell: the blink can brown out and repeat | Not fixed (was there before) |
+| Hold-off starts at the jolt, also for a jolt the program ignores (a real tap within 500 ms of a table knock is lost) | Known |
+
+**Tested (bench build, user tapping the head, program measuring only):** five jolts read back from the public variables: peak 1253 to 3255 mg, 15 to 20 busy samples of 28 looked at, all counted as taps, no program faults. The first of them came after the buffer had run untouched for about 40 s (so it was full), and its values were as plausible as the rest. The lamp stepped as with the demo.
+**Also checked:** `h2_dimmer` and `h2_switch` still build from this tree.
+**Not tested:** the gesture; limits set (a jolt actually ignored); table knocks through the program; snapshots; the window at other rates; current while the program judges.
+
 ## Next steps
 
 1. Record taps and bumps on the assembled lamp, write the offline simulator of the tap detector and validate it against the marks, expose the remaining sensor parameters (timing windows, axis mask).

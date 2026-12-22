@@ -29,6 +29,7 @@ int lamp_hw_tap_poll_isr(uint8_t *source);
 // check that returned >= 0 this gives the wake-up source byte of that check (bit 3 set = a
 // jolt since the last check, bits 2..0 = which axes), also from the interrupt.
 uint8_t lamp_hw_wake_source(void);
+void lamp_hw_wake_source_clear(void);
 bool lamp_hw_tap_poll(uint8_t *source);          // true if a tap happened since the last call; on false,
                                                  // *source is 0xFF if the sensor did not answer, else 0
 bool lamp_hw_tap_configured(void);               // false if the sensor lost its set-up or does not answer

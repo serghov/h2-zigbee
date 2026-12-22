@@ -19,6 +19,7 @@
 //           0 = the sensor's tap detector fired (source = TAP_SRC)
 //           1 = the sensor's wake-up detector fired (source = WAKE_UP_SRC)
 //           2 = the lamp acted on it as a tap (source as given to the rule program)
+//           3 = a rule program looked at the samples and took the jolt: no tap
 #ifndef LAMP_CAPTURE_H
 #define LAMP_CAPTURE_H
 
@@ -57,10 +58,21 @@ void lamp_capture_init(void);                     // once, from sl_zigbee_af_mai
 #define LAMP_CAPTURE_MARK_TAP    0
 #define LAMP_CAPTURE_MARK_WAKE   1
 #define LAMP_CAPTURE_MARK_ACTED  2
+#define LAMP_CAPTURE_MARK_TAKEN  3       // a rule program looked at the jolt and took it (no tap)
 // Something to mark in a running record. With trigger set, and snapshots on, it starts a
 // snapshot if nothing is being recorded.
 void lamp_capture_event(uint8_t kind, uint8_t source, bool trigger);
-bool lamp_capture_recording(void);                // a record is being written right now
+bool lamp_capture_recording(void);
+
+// The window: the latest samples, for a rule program that judges a jolt itself. While it is
+// enabled the sensor's buffer runs all the time. take() fetches what the sensor has buffered
+// and returns how many samples the window holds (at most LAMP_CAPTURE_WINDOW); sample() gives
+// one of them in mg, index 0 = the oldest, axis 0..2 = x, y, z.
+#define LAMP_CAPTURE_WINDOW  128
+void lamp_capture_window_enable(bool on);
+int lamp_capture_window_take(void);
+int lamp_capture_window_sample(int index, int axis);
+                // a record is being written right now
 void lamp_capture_sensor_changed(void);           // the sensor was set up again, or switched off
 
 // Attribute access, in the form of the hooks of ../common/h2_rules_zcl.h. Each returns

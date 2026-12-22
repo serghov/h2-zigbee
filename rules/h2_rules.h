@@ -66,6 +66,10 @@ struct h2_event {
 #define H2_EV_POWER        18         // battery lamp only. source H2_SRC_SYSTEM: the lamp was switched on at its
                                       // supply; value = 1 if the light was on when it lost power. Return 1 after
                                       // setting the light yourself; with 0 the Zigbee start-up settings apply.
+#define H2_EV_JOLT         19         // battery lamp only, after lamp_jolt_window(). source H2_SRC_BUTTON(0): the
+                                      // tap sensor felt a jolt; value = samples in the window (lib/lamp.h).
+                                      // Return 0 and it counts as a tap (H2_EV_SINGLE follows); return 1 and
+                                      // nothing more happens.
 #define H2_EV_RELAY        17         // switches only. source H2_SRC_SYSTEM: something other than this program
                                       // switched a relay (hub, binding); value = the relay.
                                       // Radio messages here come from the small allowance.

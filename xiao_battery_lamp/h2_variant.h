@@ -5,6 +5,9 @@
 #define H2_SWITCH_GANG_COUNT   1      // the light is "relay 0" for rule programs
 #define H2_HAS_RELAY           0
 #define H2_HAS_DIMMER          0
+// A program may go through a window of raw sensor samples (up to 128 samples, three axes, one
+// host call per value), which does not fit the 4000 instructions the switches allow per event.
+#define H2_RULES_BUDGET_INSTRUCTIONS 60000
 #define H2_HAS_WALL_MODULE     0
 #define H2_HAS_LED_ENDPOINTS   0
 #define H2_HAS_RULES           1

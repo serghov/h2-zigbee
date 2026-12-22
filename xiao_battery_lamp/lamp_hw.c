@@ -221,6 +221,11 @@ uint8_t lamp_hw_wake_source(void)
   return wake_source;
 }
 
+void lamp_hw_wake_source_clear(void)
+{
+  wake_source = 0;
+}
+
 int lamp_hw_tap_poll_isr(uint8_t *source)
 {
   if (imu_busy) {
@@ -229,6 +234,7 @@ int lamp_hw_tap_poll_isr(uint8_t *source)
   uint8_t reg = 0x1B, src[2] = { 0, 0 };                      // WAKE_UP_SRC, TAP_SRC
   // In the interrupt the wait is kept short: a few milliseconds at most with a stuck bus.
   if (!imu_xfer_guarded(I2C_FLAG_WRITE_READ, &reg, 1, src, 2, 1800)) {
+    wake_source = 0;
     return -1;
   }
   wake_source = src[0];
@@ -243,6 +249,7 @@ bool lamp_hw_tap_poll(uint8_t *source)
 {
   uint8_t src[2] = { 0, 0 };
   if (!imu_read(0x1B, src, 2)) {                              // WAKE_UP_SRC, TAP_SRC
+    wake_source = 0;
     if (source) *source = 0xFF;                               // the sensor did not answer
     return false;
   }
@@ -279,11 +286,24 @@ void lamp_hw_fifo_stop(void)
 
 int lamp_hw_fifo_read(int16_t *out, int max)
 {
-  uint8_t status[2];
-  if (!imu_read(0x3A, status, 2)) {                           // FIFO_STATUS1/2: unread 16-bit words
+  uint8_t status[4];
+  if (!imu_read(0x3A, status, 4)) {                           // FIFO_STATUS1..4: unread 16-bit words, pattern
     return -1;
   }
   int words = status[0] | ((status[1] & 0x07) << 8);
+  if (words == 0 && !(status[1] & 0x10) && (status[1] & 0x60)) {
+    words = 2046;                                             // not empty, but full or overrun: the count wrapped
+  }
+  // The pattern says which word of a sample comes next (0 = x). After the buffer has
+  // overrun it may not be 0: drop words until a sample starts.
+  int pattern = (status[2] | ((status[3] & 0x03) << 8)) % 3;
+  if (pattern != 0 && words >= 3 - pattern) {
+    uint8_t skip[4];
+    if (!imu_read(0x3E, skip, (uint16_t)((3 - pattern) * 2))) {
+      return -1;
+    }
+    words -= 3 - pattern;
+  }
   int samples = words / 3;
   if (samples > max) samples = max;
   int done = 0;

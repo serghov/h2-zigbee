@@ -57,6 +57,8 @@
 #define H2_RULES_EV_POWER        18     // (lamp) the device was switched on at its supply; value = 1 if
                                         // the light was on when it lost power. A program that handles it
                                         // decides the light itself; otherwise the Zigbee start-up settings apply
+#define H2_RULES_EV_JOLT         19     // (lamp) the tap sensor felt a jolt and the program asked to look at
+                                        // the samples; value = samples in the window. Returning 0 = it is a tap
 #define H2_RULES_EV_LOST         15     // that device was dropped (silent for an hour, or it came
                                         // back under a new address): forget what it reported
 
@@ -178,5 +180,6 @@ uint8_t h2_rules_host_source_endpoint(void);
 // Optional: functions only this kind of device has (helper device() in rules/h2_rules.h).
 // Return false for an unknown function or bad arguments; the program then gets -1.
 bool h2_rules_host_device(uint32_t function, int32_t a, int32_t b, int32_t c, int32_t *result);
+bool h2_rules_host_device_reads_only(uint32_t function);   // true: calls to it are not limited per event
 
 #endif // H2_RULES_H_FW

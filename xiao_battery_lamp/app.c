@@ -16,7 +16,7 @@
 #include "nvm3_default.h"
 
 // The OTA build step reads this line (common/create_ota.cmake), hence the shared name.
-#define H2_FIRMWARE_VERSION  0x0000000F  // increment for each OTA release
+#define H2_FIRMWARE_VERSION  0x00000010  // increment for each OTA release
 #define LAMP_MANUFACTURER_ID 0x115F      // same as the H2 images, so the same OTA setup serves both
 #define LAMP_IMAGE_TYPE_ID   0x4C50
 
@@ -32,6 +32,8 @@
 #define JOIN_WINDOW_MS       180000      // off a network: look for one this long after power-up or leaving
 #define CYCLES_FOR_RESET     5           // this many short power-ups in a row erase everything
 #define CYCLE_SHORT_MS       5000        // a power-up that lasts this long is not "short"
+#define CYCLE_MIN_MS         250         // a power-up shorter than this is not counted at all: a
+                                         // chattering battery contact must not complete the gesture
 #define STATE_SAVE_DELAY_MS  2000
 #define FADE_TICK_MS         10
 #define FADE_STEP            40          // per tick, of 1000: full scale in 250 ms
@@ -78,6 +80,13 @@ static uint8_t tap_detector = TAP_DETECTOR_WAKE;
 static uint16_t tap_holdoff_ms = TAP_HOLDOFF_MS;
 static uint32_t tap_acted_ms;
 static bool tap_acted_once;
+// A rule program can ask to judge each jolt itself from the raw samples: the lamp then waits
+// this long after the jolt (for the ringing to be in the sensor's buffer) and raises
+// H2_RULES_EV_JOLT. 0 = not asked for: a jolt is a tap at once.
+static uint16_t jolt_wait_ms;
+static bool jolt_waiting;
+static uint8_t jolt_source;
+static sl_zigbee_af_event_t jolt_event;
 static uint32_t idle_poll_ms = LONG_POLL_MS;
 
 // The light as it last was, kept across power loss: the Zigbee plugins overwrite the on/off
@@ -399,6 +408,18 @@ static void tap_timer_set(uint32_t period_ms)
   }
 }
 
+static void tap_act(uint8_t source)
+{
+  lamp_capture_event(LAMP_CAPTURE_MARK_ACTED, source, false);
+  // For a rule program a tap is a click of button 0. Without one, or if it leaves the
+  // event alone, the lamp toggles.
+  bool handled = h2_rules_event(H2_RULES_SRC_BUTTON0, H2_RULES_EV_SINGLE, source);
+  sl_zigbee_app_debug_println("tap 0x%02X -> %s", source, handled ? "rule program" : "toggle");
+  if (!handled) {
+    light_switch(ZCL_TOGGLE_COMMAND_ID);
+  }
+}
+
 static void tap_event_handler(sl_zigbee_af_event_t *event)
 {
   sl_zigbee_af_event_set_inactive(event);
@@ -431,6 +452,7 @@ static void tap_event_handler(sl_zigbee_af_event_t *event)
     if (!tap_off && (lamp_hw_wake_source() & 0x08)) {
       wake_pending_source = lamp_hw_wake_source();
       wake_pending = true;
+      lamp_hw_wake_source_clear();                          // seen once: a failed read must not show it again
     }
   }
   bool fired = false;
@@ -455,19 +477,34 @@ static void tap_event_handler(sl_zigbee_af_event_t *event)
   }
   if (fired && !tap_off) {
     uint32_t now = halCommonGetInt32uMillisecondTick();
-    if (tap_acted_once && (uint32_t)(now - tap_acted_ms) < tap_holdoff_ms) {
+    if (jolt_waiting || (tap_acted_once && (uint32_t)(now - tap_acted_ms) < tap_holdoff_ms)) {
       return;                             // the same knock still ringing
     }
     tap_acted_once = true;
     tap_acted_ms = now;
-    lamp_capture_event(LAMP_CAPTURE_MARK_ACTED, fired_source, false);
-    // For a rule program a tap is a click of button 0. Without one, or if it leaves the
-    // event alone, the lamp toggles.
-    bool handled = h2_rules_event(H2_RULES_SRC_BUTTON0, H2_RULES_EV_SINGLE, fired_source);
-    sl_zigbee_app_debug_println("tap 0x%02X -> %s", fired_source, handled ? "rule program" : "toggle");
-    if (!handled) {
-      light_switch(ZCL_TOGGLE_COMMAND_ID);
+    if (jolt_wait_ms != 0 && h2_rules_active()) {
+      jolt_waiting = true;
+      jolt_source = fired_source;
+      sl_zigbee_af_event_set_delay_ms(&jolt_event, jolt_wait_ms);
+      return;
     }
+    tap_act(fired_source);
+  }
+}
+
+// The wait after a jolt is over: let the program look at the samples.
+static void jolt_event_handler(sl_zigbee_af_event_t *event)
+{
+  sl_zigbee_af_event_set_inactive(event);
+  if (!jolt_waiting) return;
+  jolt_waiting = false;
+  int samples = lamp_capture_window_take();
+  bool taken = h2_rules_event(H2_RULES_SRC_BUTTON0, H2_RULES_EV_JOLT, samples);
+  sl_zigbee_app_debug_println("jolt 0x%02X, %d samples -> %s", jolt_source, samples, taken ? "taken by the program" : "tap");
+  if (taken) {
+    lamp_capture_event(LAMP_CAPTURE_MARK_TAKEN, jolt_source, false);
+  } else {
+    tap_act(jolt_source);
   }
 }
 
@@ -488,6 +525,10 @@ static bool tap_apply(void)
   }
   tap_off = false;
   if (!lamp_hw_tap_start(tap_threshold, tap_rate)) {
+    // Keep trying at the slow pace, as after a sensor that stopped answering: without the
+    // timer nothing would ever set the sensor up again.
+    tap_backed_off = true;
+    tap_timer_set(TAP_BACKOFF_MS);
     return false;
   }
   tap_timer_set(tap_poll_ms);
@@ -566,6 +607,9 @@ void h2_rules_host_press_times(uint16_t hold_ms, uint16_t double_ms)
   if (hold_ms == 0 && double_ms == 0) {
     tap_detector = TAP_DETECTOR_WAKE;
     tap_holdoff_ms = TAP_HOLDOFF_MS;
+    jolt_wait_ms = 0;
+    jolt_waiting = false;
+    lamp_capture_window_enable(false);
     if (tap_threshold != TAP_THRESHOLD || tap_rate != TAP_RATE || tap_poll_ms != TAP_POLL_MS || tap_program >= 0) {
       tap_threshold = TAP_THRESHOLD;
       tap_rate = TAP_RATE;
@@ -583,6 +627,13 @@ void h2_rules_host_press_times(uint16_t hold_ms, uint16_t double_ms)
 uint8_t h2_rules_host_source_endpoint(void) { return LAMP_ENDPOINT; }
 
 // Functions of this device for rule programs (rules/lib/lamp.h).
+// Reading the light, the battery or the sample window drives nothing: not limited per event
+// (a program goes through up to 128 samples on three axes for one jolt).
+bool h2_rules_host_device_reads_only(uint32_t function)
+{
+  return function == 2 || function == 11 || function == 12;
+}
+
 bool h2_rules_host_device(uint32_t function, int32_t a, int32_t b, int32_t c, int32_t *result)
 {
   (void)b; (void)c;
@@ -635,6 +686,17 @@ bool h2_rules_host_device(uint32_t function, int32_t a, int32_t b, int32_t c, in
       if (a != 0 && a != 1) return false;
       tap_detector = (uint8_t)a;
       return true;
+    case 10:    // judge jolts in the program: wait this long after a jolt, then H2_RULES_EV_JOLT; 0 = off
+      if (a != 0 && (a < 20 || a > 2000)) return false;
+      jolt_wait_ms = (uint16_t)a;
+      lamp_capture_window_enable(a != 0);
+      return true;
+    case 11:    // one sample of the window in mg: a = index (0 = oldest), b = axis (0 x, 1 y, 2 z)
+      *result = lamp_capture_window_sample((int)a, (int)b);
+      return true;
+    case 12:    // about the window: 0 = sample rate in Hz
+      if (a == 0) { *result = lamp_hw_tap_rate_hz(tap_rate); return true; }
+      return false;
     case 9:     // after a tap, ignore further jolts this long, ms; 0 = default
       if (a != 0 && (a < 100 || a > 3000)) return false;
       tap_holdoff_ms = (a == 0) ? TAP_HOLDOFF_MS : (uint16_t)a;
@@ -799,7 +861,9 @@ static void status_event_handler(sl_zigbee_af_event_t *event)
     }
   }
   if (tap_ready && !tap_off && !lamp_hw_tap_configured()) {
-    sl_zigbee_app_debug_println("tap sensor lost its set-up: %s", lamp_hw_tap_start(tap_threshold, tap_rate) ? "restored" : "no answer");
+    bool restored = lamp_hw_tap_start(tap_threshold, tap_rate);
+    sl_zigbee_app_debug_println("tap sensor lost its set-up: %s", restored ? "restored" : "no answer");
+    if (restored) lamp_capture_sensor_changed();           // its sample buffer was lost with it
   }
   sl_zigbee_af_event_set_delay_ms(event, recheck ? 5000 : STATUS_PERIOD_MS);
 }
@@ -858,13 +922,6 @@ static void startup_event_handler(sl_zigbee_af_event_t *event)
 // ---------------------------------------------------------------- five power cycles: erase everything
 static uint8_t reset_stage;
 
-static void cycles_event_handler(sl_zigbee_af_event_t *event)
-{
-  sl_zigbee_af_event_set_inactive(event);
-  uint8_t zero = 0;                  // stayed up long enough: this was not a short power-up
-  nvm3_writeData(nvm3_defaultHandle, NVM3_KEY_LAMP_CYCLES, &zero, sizeof(zero));
-}
-
 // Count short power-ups in a row. Returns true on the one that completes the gesture.
 static bool count_power_cycle(void)
 {
@@ -885,6 +942,27 @@ static bool count_power_cycle(void)
   }
   nvm3_writeData(nvm3_defaultHandle, NVM3_KEY_LAMP_CYCLES, &cycles, sizeof(cycles));
   return gesture;
+}
+
+static bool cycle_counted;
+
+static void cycles_event_handler(sl_zigbee_af_event_t *event)
+{
+  sl_zigbee_af_event_set_inactive(event);
+  if (!cycle_counted) {
+    // The lamp has been on for CYCLE_MIN_MS: this power-up counts.
+    cycle_counted = true;
+    if (!battery_low && count_power_cycle()) {
+      // The gesture is complete and marked in the store. Restart: the erase then runs from a
+      // clean start, with nothing else going on (the same path as an interrupted erase).
+      halReboot();
+      return;
+    }
+    sl_zigbee_af_event_set_delay_ms(event, CYCLE_SHORT_MS - CYCLE_MIN_MS);
+    return;
+  }
+  uint8_t zero = 0;                  // stayed up long enough: this was not a short power-up
+  nvm3_writeData(nvm3_defaultHandle, NVM3_KEY_LAMP_CYCLES, &zero, sizeof(zero));
 }
 
 // Blink, tell the network we are leaving, erase all settings (network, rule program, light
@@ -931,6 +1009,7 @@ void sl_zigbee_af_main_init_cb(void)
   sl_zigbee_af_event_init(&pattern_event, pattern_event_handler);
   sl_zigbee_af_event_init(&reset_event, reset_event_handler);
   sl_zigbee_af_event_init(&cycles_event, cycles_event_handler);
+  sl_zigbee_af_event_init(&jolt_event, jolt_event_handler);
   sl_zigbee_af_event_init(&startup_event, startup_event_handler);
   sl_zigbee_af_event_init(&state_save_event, state_save_event_handler);
   sl_zigbee_af_event_init(&join_event, join_event_handler);
@@ -944,14 +1023,15 @@ void sl_zigbee_af_main_init_cb(void)
   battery_low = (mv != 0 && mv < BATTERY_LOW_MV);
   uint8_t erase_pending = 0;
   (void)nvm3_readData(nvm3_defaultHandle, NVM3_KEY_LAMP_ERASE, &erase_pending, sizeof(erase_pending));
-  if (erase_pending == 1 || (!battery_low && count_power_cycle())) {
-    // The gesture works in every mode, safe mode included. Nothing else starts.
+  if (erase_pending == 1) {
+    // The gesture was completed (see cycles_event_handler) or an erase was interrupted. It
+    // works in every mode, safe mode included. Nothing else starts.
     sl_zigbee_af_event_set_delay_ms(&reset_event, 300);
     return;
   }
   engine_ready = true;
   sl_zigbee_af_event_set_delay_ms(&rejoin_event, REJOIN_FIRST_MS);
-  sl_zigbee_af_event_set_delay_ms(&cycles_event, CYCLE_SHORT_MS);
+  sl_zigbee_af_event_set_delay_ms(&cycles_event, CYCLE_MIN_MS);
 
   uint8_t before[3], after[3];
   lamp_hw_flash_power_down(before, after);

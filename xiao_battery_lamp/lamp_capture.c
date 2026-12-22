@@ -17,6 +17,23 @@ static uint16_t store_len;         // bytes of finished records
 static uint16_t read_pos;
 static uint8_t state;
 static bool snapshots_on;
+static bool window_on;
+
+// The latest samples, whoever fetched them from the sensor (a recording, a snapshot, or the
+// window itself).
+static int16_t ring[LAMP_CAPTURE_WINDOW * 3];
+static uint16_t ring_head, ring_count;
+
+static void ring_feed(const int16_t *samples, int n)
+{
+  for (int i = 0; i < n; i++) {
+    memcpy(&ring[ring_head * 3], &samples[i * 3], 6);
+    ring_head = (uint16_t)((ring_head + 1) % LAMP_CAPTURE_WINDOW);
+    if (ring_count < LAMP_CAPTURE_WINDOW) ring_count++;
+  }
+}
+
+static bool fifo_wanted(void) { return snapshots_on || window_on; }
 
 // The record being written starts at store_len.
 static uint16_t rec_samples, rec_max_samples;
@@ -89,6 +106,7 @@ static bool rec_pull(void)
     int n = lamp_hw_fifo_read(buf, want);
     if (n < 0) return false;
     memcpy(rec_sample_ptr(rec_samples), buf, (size_t)n * 6);
+    ring_feed(buf, n);
     rec_samples = (uint16_t)(rec_samples + n);
     room -= n;
     if (n < want || room <= 0) break;
@@ -133,8 +151,10 @@ static void stop_recording(void)
   if (rate_changed) {
     rate_changed = false;
     (void)lamp_app_tap_rate_for_recording(false, 0);          // also restarts the buffer if snapshots are on
-  } else if (!snapshots_on) {
+  } else if (!fifo_wanted()) {
     lamp_hw_fifo_stop();
+  } else {
+    (void)lamp_hw_fifo_start();              // in case the sensor was set up again during the record
   }
 }
 
@@ -215,9 +235,55 @@ void lamp_capture_sensor_changed(void)
 {
   // The sensor was set up again (its buffer keeps running, but the rate may have changed) or
   // switched off. Keep the buffer running if snapshots want it.
-  if (state == IDLE && snapshots_on && lamp_app_tap_running()) {
+  ring_count = 0;
+  if (state == IDLE && fifo_wanted() && lamp_app_tap_running()) {
     (void)lamp_hw_fifo_start();
   }
+}
+
+void lamp_capture_window_enable(bool on)
+{
+  if (on == window_on) return;
+  window_on = on;
+  ring_count = 0;
+  if (state != IDLE) return;                // a record is running: its end sorts the buffer out
+  if (fifo_wanted() && lamp_app_tap_running()) {
+    if (on && !snapshots_on) (void)lamp_hw_fifo_start();
+  } else {
+    lamp_hw_fifo_stop();
+  }
+}
+
+int lamp_capture_window_take(void)
+{
+  if (!window_on) return 0;
+  if (state != IDLE) {
+    (void)rec_pull();                       // the record takes the samples, the window sees them too
+  } else {
+    int16_t buf[3 * 40];
+    int got = 0;
+    for (int guard = 0; guard < 40; guard++) {              // at most what the sensor can hold
+      int n = lamp_hw_fifo_read(buf, 40);
+      if (n <= 0) break;
+      ring_feed(buf, n);
+      got += n;
+      if (n < 40) break;
+    }
+    if (got == 0) {
+      // Nothing new: the buffer is not running (the sensor was set up again, or does not
+      // answer). Old samples say nothing about this jolt. Start it for the next one.
+      ring_count = 0;
+      if (lamp_app_tap_running()) (void)lamp_hw_fifo_start();
+    }
+  }
+  return ring_count;
+}
+
+int lamp_capture_window_sample(int index, int axis)
+{
+  if (index < 0 || index >= ring_count || axis < 0 || axis > 2) return 0;
+  uint16_t pos = (uint16_t)((ring_head + LAMP_CAPTURE_WINDOW - ring_count + index) % LAMP_CAPTURE_WINDOW);
+  return (int)ring[pos * 3 + axis] * 61 / 1000;             // 0.061 mg per count at +-2 g
 }
 
 void lamp_capture_init(void)
@@ -262,8 +328,8 @@ bool lamp_capture_attr_set(uint16_t attr_id, uint32_t value, bool *ok)
       if (arg <= 1) {
         snapshots_on = (arg == 1);
         if (state == IDLE) {
-          if (snapshots_on && lamp_app_tap_running()) *ok = lamp_hw_fifo_start();
-          else { lamp_hw_fifo_stop(); *ok = true; }
+          if (snapshots_on && lamp_app_tap_running()) *ok = window_on ? true : lamp_hw_fifo_start();
+          else { if (!fifo_wanted()) lamp_hw_fifo_stop(); *ok = true; }
         } else {
           *ok = true;
         }
