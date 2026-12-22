@@ -24,9 +24,11 @@
 
 // Attributes on the rules cluster (manufacturer-specific, like the rule attributes).
 //   CONTROL  uint32. Write (operation << 24) | argument:
-//              RECORD     argument = seconds (1..20) | ((rate + 1) << 8); rate 0..3 as in
+//              RECORD     argument = seconds (1..120) | ((rate + 1) << 8); rate 0..3 as in
 //                         lamp_hw.h, or no rate field to record at the rate in use. The
-//                         store is emptied first. The sensor must be on.
+//                         store is emptied first. The sensor must be on. A recording ends
+//                         early, marked as cut short, when the store is full: 4200 samples,
+//                         which is 10 s at 416 Hz and 80 s at 52 Hz.
 //              STOP       end a recording now
 //              READ       argument = offset: the next reads of DATA start there
 //              SNAPSHOTS  argument 1 = take a snapshot at every detected tap, 0 = stop

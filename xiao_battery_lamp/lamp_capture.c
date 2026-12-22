@@ -154,7 +154,7 @@ static void capture_event_handler(sl_zigbee_af_event_t *event)
 
 static bool start_recording(uint8_t seconds, uint8_t rate_plus1)
 {
-  if (state != IDLE || seconds < 1 || seconds > 20 || rate_plus1 > 4 || !lamp_app_tap_running()) {
+  if (state != IDLE || seconds < 1 || seconds > 120 || rate_plus1 > 4 || !lamp_app_tap_running()) {
     return false;
   }
   store_len = 0;                                              // a requested recording gets the whole store

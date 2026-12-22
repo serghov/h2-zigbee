@@ -483,6 +483,18 @@ For tuning tap detection with the lamp closed: record what the sensor sees, down
 
 Snapshot mode switches on and off (status only). **Not tested:** a recording with actual taps in it, the marks, a snapshot, several snapshots filling the store, a full 10 s at 416 Hz (about 2 minutes to download), recording on battery, what the running buffer costs in current. The offline simulator of the tap detector and the remaining sensor parameters (timing windows, axis mask) are not written.
 
+## First recordings with real taps (2026-12-22, bench, version `0x0000000B`)
+
+A test of the mechanism only. The user's caveat, which stands: tap position, the sensor's mounting (the XIAO hangs on its wires now) and the USB cable will all be different in the closed lamp, so these recordings say nothing about the settings to use. Files in `recordings/`.
+
+- **Test 1, 20 s at 52 Hz:** the user's taps began about 19 s after the start, so only two are in it (both on the head, both marked by the detector, jumps of 1.1 to 2.6 g between samples). The 20 s limit was an arbitrary cap; raised to 120 s (the store ends a recording when it is full: 80 s at 52 Hz).
+- **Test 2, 80 s at 52 Hz:** 4,200 samples, 25,280 bytes downloaded in 132 s, checksum ok. The user tapped 10 times on the head, 10 on the desk and 10 on the base.
+  - All the activity is between 2.9 s and 33.3 s, with no pause long enough to tell the three groups apart; after that only a few small disturbances (165 to 290 mg).
+  - Counting jumps between consecutive samples: 22 knocks over 1 g, 33 over 0.5 g, 49 over 0.3 g. Most strong knocks are followed 0.3 to 0.5 s later by a smaller one of about 450 mg on the X axis, probably the loose board swinging back.
+  - **The sensor's detector fired 15 times**, each time on a strong knock (0.76 to 2.7 g). **It did not fire on about as many knocks of the same size**, including some of the largest (2.6 g at 6.9 s, 2.5 g at 22.4 s) and all four strong ones in the first five seconds. So with the threshold at 0.5 g, the misses are not about the threshold.
+  - Not explained. First suspect: the detector's timing windows. At 52 Hz the shock window is 77 ms and a knock that keeps the signal over the threshold longer is rejected; the head and the loose board ring. A tap is also only one or two samples wide at 52 Hz, so a recording at 416 Hz is needed to see its shape. This is what the offline simulator is for.
+- **For the next recordings:** one recording per kind of knock (or clear pauses), named after what was done, and at 416 Hz when the shape matters.
+
 ## Next steps
 
 1. Record taps and bumps on the assembled lamp, write the offline simulator of the tap detector and validate it against the marks, expose the remaining sensor parameters (timing windows, axis mask).
