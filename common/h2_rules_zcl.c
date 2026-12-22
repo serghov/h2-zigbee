@@ -19,6 +19,29 @@
 #define TYPE_INT32         0x2B
 #define TYPE_OCTET_STRING  0x41
 
+// Defaults for devices without attributes of their own.
+__attribute__((weak)) bool h2_rules_zcl_device_attr_get(uint16_t attr_id, uint32_t *value)
+{
+  (void)attr_id; (void)value;
+  return false;
+}
+__attribute__((weak)) bool h2_rules_zcl_device_attr_set(uint16_t attr_id, uint32_t value, bool *ok)
+{
+  (void)attr_id; (void)value; (void)ok;
+  return false;
+}
+
+// Value of an unsigned or boolean ZCL type of 1, 2 or 4 bytes; false for anything else.
+static bool read_unsigned(uint8_t zcl_type, const uint8_t *data, uint16_t len, uint32_t *value)
+{
+  uint8_t size = (zcl_type == 0x10 || zcl_type == 0x20 || zcl_type == 0x30) ? 1
+                 : (zcl_type == 0x21) ? 2 : (zcl_type == TYPE_UINT32) ? 4 : 0;
+  if (size == 0 || len < size) return false;
+  *value = 0;
+  for (uint8_t i = 0; i < size; i++) *value |= (uint32_t)data[i] << (8 * i);
+  return true;
+}
+
 static sl_zigbee_aps_frame_t reply_aps_frame(uint8_t endpoint)
 {
   sl_zigbee_aps_frame_t aps = {
@@ -63,6 +86,15 @@ bool h2_rules_zcl_message(uint8_t endpoint, uint16_t source_node, const uint8_t 
     uint16_t attr_id = (uint16_t)(payload[0] | ((uint16_t)payload[1] << 8));
     bool ok = false;
     bool known = h2_rules_attr_write(attr_id, payload[2], &payload[3], (uint16_t)(payload_len - 3), &ok);
+    if (!known) {
+      uint32_t value;
+      if (read_unsigned(payload[2], &payload[3], (uint16_t)(payload_len - 3), &value)) {
+        known = h2_rules_zcl_device_attr_set(attr_id, value, &ok);
+      } else {
+        uint32_t current;
+        known = h2_rules_zcl_device_attr_get(attr_id, &current);      // ours, but the wrong type: refused
+      }
+    }
     reply_begin(seq_no, CMD_WRITE_RESPONSE);
     appResponseData[appResponseLength++] = !known ? ST_UNSUPPORTED_ATTRIBUTE
                                            : (ok ? ST_SUCCESS : ST_INVALID_VALUE);
@@ -102,7 +134,7 @@ bool h2_rules_zcl_message(uint8_t endpoint, uint16_t source_node, const uint8_t 
       continue;
     }
     uint32_t value;
-    if (h2_rules_attr_get(attr_id, &value)) {
+    if (h2_rules_attr_get(attr_id, &value) || h2_rules_zcl_device_attr_get(attr_id, &value)) {
       appResponseData[appResponseLength++] = ST_SUCCESS;
       // Rule variables are signed; the rest are bit fields or counts.
       appResponseData[appResponseLength++] =

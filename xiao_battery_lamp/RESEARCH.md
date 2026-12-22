@@ -427,6 +427,22 @@ Reading the middles of those ranges:
 
 The sensor was switched back on (52 Hz) after the last reading. **Not tested:** the sensor-fault path; the lamp off a network; the meter at the cell for the base board's share.
 
+## Battery level and a tap-sensor switch over Zigbee (2026-12-22, version `0x0000000A`)
+
+**Battery level.** The endpoint now has a Power Configuration server (`0x0001`) with BatteryVoltage (100 mV steps) and BatteryPercentageRemaining (half percent). The percentage is estimated from the cell voltage with a fixed table (4.15 V = 100 %, 4.0 = 85, 3.9 = 70, 3.8 = 55, 3.7 = 40, 3.6 = 25, 3.5 = 15, 3.4 = 8, 3.3 = 3, 3.2 = 0, straight lines between). It is refreshed with the once-a-minute battery check, only while the LEDs are off (their current pulls the reading down), and only when it has moved by 2 % or more. The table is a generic lithium-ion curve, not measured on this cell; on USB the reading is the charger's output, not the cell at rest.
+
+**Tap-sensor switch.** Whether the motion sensor runs is now a setting of the lamp: attribute `0xFFD0` on the rules cluster (`0xFCC0`, manufacturer-specific, 1 = on, the default), kept in the settings store (key `0x0303`). With it off the sensor is unpowered and no tap checks run, the state measured at 0.06 to 0.17 mA. A rule program can take the sensor over while it runs, as it can the start-up light: `lamp_tap_rate(0..3)` = on at that rate, `4` = off, `5` = hand it back to the setting; it goes back to the setting when the program stops.
+
+**How:** `common/h2_rules_zcl.c` serves device attributes through two optional hooks (`h2_rules_zcl_device_attr_get/set`, weak defaults), so the transport stays generic. The quirk defines `tap_sensor` on the cluster and adds a switch entity for the lamp.
+
+**Tested on USB (bench build):**
+
+- The cluster list changed, so the lamp was removed from the bench ZHA and paired again. Endpoint clusters now `0x0000, 0x0001, 0x0003, 0x0004, 0x0005, 0x0006, 0x0008, 0x0300, 0xfcc0`.
+- New entities: `sensor.h2_zigbee_xiao_battery_lamp_battery` = 88 % (4.03 V on USB) and `switch.h2_zigbee_xiao_battery_lamp_tap_sensor` = on.
+- Switch off from Home Assistant: attribute reads 0; still 0 after a restart of the lamp; switch on: 1.
+- **Not tested:** that taps really stop and return with the switch (nobody at the lamp); the program takeover; the battery figure on a resting cell and how it moves as the cell runs down; reporting of battery changes over time.
+- Removing the lamp from ZHA made it leave the network but kept its settings: the demo program was still stored and running after the re-pairing.
+
 ## Next steps
 
 1. Measure the battery build's current (light off, joined and idle), then tune: tap check interval, sensor rate, idle poll, debug access in sleep, the status tick. Battery reporting over Zigbee (Power Configuration cluster).

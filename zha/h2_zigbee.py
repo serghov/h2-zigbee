@@ -116,6 +116,8 @@ class H2Cluster(XiaomiAqaraE1Cluster):
         led_manual = _attr(0xFFD0, t.uint32_t)
         # Public rule variables, trigger and limit counter (common/h2_rules.h). Only the
         # variables the installed program declares public exist on the device.
+        # Battery lamp only: 1 = the motion sensor is on and a tap works, 0 = sensor off
+        tap_sensor = _attr(0xFFD0, t.uint32_t)
         rule_var_0 = _attr(0xFFA0, t.int32s)
         rule_var_1 = _attr(0xFFA1, t.int32s)
         rule_var_2 = _attr(0xFFA2, t.int32s)
@@ -190,5 +192,7 @@ class H2Cluster(XiaomiAqaraE1Cluster):
     # the rule program and boot diagnostics attributes on the manufacturer cluster.
     QuirkBuilder("h2-zigbee", "xiao_battery_lamp")
     .replaces(H2Cluster)
+    .switch("tap_sensor", H2Cluster.cluster_id, endpoint_id=1,
+            translation_key="tap_sensor", fallback_name="Tap sensor")
     .add_to_registry()
 )

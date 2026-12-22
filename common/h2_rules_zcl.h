@@ -11,4 +11,10 @@
 // and in safe mode. Returns true if the message was answered.
 bool h2_rules_zcl_message(uint8_t endpoint, uint16_t source_node, const uint8_t *msg, uint16_t msg_len);
 
+// Optional: attributes of the device itself on the same cluster (unsigned, up to 32 bits),
+// served next to the rule attributes. Return false for an attribute that is not yours.
+// For a write, *ok says whether the value was accepted.
+bool h2_rules_zcl_device_attr_get(uint16_t attr_id, uint32_t *value);
+bool h2_rules_zcl_device_attr_set(uint16_t attr_id, uint32_t value, bool *ok);
+
 #endif
