@@ -601,6 +601,10 @@ User's multimeter in series with the cell, 20 mA range, light off, lamp joined t
 **Also checked:** `h2_dimmer` and `h2_switch` still build from this tree.
 **Not tested:** the gesture; limits set (a jolt actually ignored); table knocks through the program; snapshots; the window at other rates; current while the program judges.
 
+**Erase gesture with the 250 ms rule, battery build `0x00000010`, on the cell (user):** five deliberate power cycles: amber blinks, then the two white pulses of the join; the lamp was back on the bench network (joining was open) with the rule program gone and the settings store at 2160 bytes. **The user counted two amber blinks, the pattern has three**: not explained (the first may be lost to the restart, or miscounted). A power-up shorter than 250 ms was not tried. Afterwards `lamp_tap_filter` was loaded again, measuring only.
+
+**State of lamp 1 for assembly:** battery build `0x00000010`, on the bench network, `lamp_tap_filter` running with no limits (every jolt is a tap, 300 ms after it), snapshots off.
+
 ## Next steps
 
 1. Record taps and bumps on the assembled lamp, write the offline simulator of the tap detector and validate it against the marks, expose the remaining sensor parameters (timing windows, axis mask).
