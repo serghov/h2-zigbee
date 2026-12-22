@@ -410,7 +410,22 @@ The lamp was left running the last test program: 52 Hz, tap check 1 s, idle poll
 - Link quality as the coordinator sees the lamp, switching the antenna setting twice each way: always on −51/−50/−50/−50 dBm, gated −49/−50/−50/−50 dBm. No difference, so powering the switch from the radio costs nothing measurable on transmit. (It read −38 dBm in the morning with the lamp lying open somewhere else; not comparable.) Receive sensitivity was not measured separately; commands arrive.
 - Battery build flashed: program running, settings read back 52 Hz / 100 ms / 1000 ms / gated, Home Assistant on and off accepted, debug probe reaches the chip three times out of three.
 
-**Not tested:** taps with the interrupt-based check (nobody tapped the lamp since), the sensor-fault path, the sensor-off setting, and the current. That is the next measurement.
+**Measured by the user on battery (same meter, 20 mA range, light off, on the bench network; the display swings because it averages short pulses):**
+
+| Setting | Reading (mA) | Taps |
+|---|---|---|
+| Defaults of this version: 52 Hz, check every 100 ms in the interrupt, poll 1 s, antenna switch powered by the radio | 0.12 to 0.36 | work |
+| Same, antenna switch always powered | 0.19 to 0.40 | not tried |
+| Antenna switch powered by the radio, sensor off (no tap checks) | 0.06 to 0.17 | none, by design |
+
+Reading the middles of those ranges:
+
+- **Idle is now roughly 0.2 mA with an instant tap**, against 0.4 to 0.6 mA for the first battery build and 0.3 to 0.5 mA for the old 150 ms check. About 8 months of standby on 1200 mAh, before the cell's self-discharge and the base board.
+- **Powering the antenna switch only while the radio is on saves about 0.05 to 0.07 mA.**
+- **The sensor and its checks cost about 0.1 mA**; how that splits between the sensor's own draw and the 10 wake-ups a second is not known.
+- **About 0.1 mA is left with the sensor off**: the lamp polling its parent once a second, plus whatever is constant. Not broken down further. A capacitive touch chip with an interrupt in place of the motion sensor would get the lamp to about this figure.
+
+The sensor was switched back on (52 Hz) after the last reading. **Not tested:** the sensor-fault path; the lamp off a network; the meter at the cell for the base board's share.
 
 ## Next steps
 
