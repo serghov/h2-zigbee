@@ -16,7 +16,7 @@
 #include "nvm3_default.h"
 
 // The OTA build step reads this line (common/create_ota.cmake), hence the shared name.
-#define H2_FIRMWARE_VERSION  0x0000000B  // increment for each OTA release
+#define H2_FIRMWARE_VERSION  0x0000000C  // increment for each OTA release
 #define LAMP_MANUFACTURER_ID 0x115F      // same as the H2 images, so the same OTA setup serves both
 #define LAMP_IMAGE_TYPE_ID   0x4C50
 
@@ -306,6 +306,7 @@ static volatile bool tap_isr_idle;         // the last tap-timer interrupt found
 static volatile uint8_t tap_pending_source;
 static volatile bool tap_pending, tap_fault, tap_recovered;
 static volatile bool tap_backed_off;      // the timer runs slowly because the sensor was silent
+static volatile bool tap_check_missed;    // a check was skipped because the main code was using the sensor
 static volatile uint8_t tap_isr_fails;
 
 static void tap_timer_callback(sl_sleeptimer_timer_handle_t *handle, void *data)
@@ -335,6 +336,14 @@ static void tap_timer_callback(sl_sleeptimer_timer_handle_t *handle, void *data)
   }
   if (r == 0) {
     tap_isr_fails = 0;
+  }
+  if (r == -2) {
+    // The main code is talking to the sensor (a recording reads its buffer every 100 ms, the
+    // same pace as this timer, so the two can keep colliding). Have the main loop do this
+    // check itself as soon as it is done, or taps go unseen for as long as that lasts.
+    tap_check_missed = true;
+    sl_zigbee_af_event_set_active(&tap_event);
+    return;
   }
   if (!tap_recovered) {
     tap_isr_idle = true;
@@ -382,6 +391,14 @@ static void tap_event_handler(sl_zigbee_af_event_t *event)
       tap_backed_off = !ok;
       tap_timer_set(ok ? tap_poll_ms : TAP_BACKOFF_MS);
       if (ok) lamp_capture_sensor_changed();
+    }
+  }
+  if (tap_check_missed) {
+    tap_check_missed = false;
+    uint8_t source = 0;
+    if (!tap_off && !tap_pending && lamp_hw_tap_poll(&source)) {
+      tap_pending_source = source;
+      tap_pending = true;
     }
   }
   if (tap_pending) {

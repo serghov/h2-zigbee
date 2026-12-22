@@ -511,6 +511,22 @@ Same caveat as above: bench set-up, not the closed lamp. Two 30 s recordings at 
 - **The detector caught about half of each**, again unrelated to size (it missed head taps of 1.8 and 2.6 g and table taps of 2.3 g). Still unexplained; the simulator and a recording at 416 Hz are the next steps for that.
 - The head recording also has a 1.7 g disturbance at 19.4 s, ten seconds after the last tap, not detected; probably the lamp being handled.
 
+## Head taps at 416 Hz: the sensor's tap detector is the unreliable part (2026-12-22, bench)
+
+Two 10 s recordings at 416 Hz, ten taps on the head each, cued by the light (files in `recordings/`). At this rate the detector ran with a 38 ms shock window and a 9.6 ms quiet window, threshold 0.5 g.
+
+| Recording | Firmware | Taps in the data | Detector marks |
+|---|---|---|---|
+| first | `0x0000000B` | 10, about 0.8 s apart, peak slope 0.7 to 1.4 g | 2 (the first two taps) |
+| second | `0x0000000C` | 10, peak slope 0.7 to 1.5 g | 1 (the ninth tap) |
+
+("Slope" here is half the difference between consecutive samples, the quantity the sensor's tap function is described as using; the earlier 52 Hz tables give the full difference.)
+
+- **Tap shape:** a jolt followed by ringing in which the slope keeps crossing the 0.5 g threshold, sample by sample, for anything from 7 ms to 150 ms.
+- **A wrong turn, recorded so it is not repeated:** between the two recordings I suspected my own code. A recording empties the sensor's buffer every 100 ms and the tap check runs every 100 ms, and the check is skipped while the main code uses the sensor, so I thought the tap flag was going unread. `0x0000000C` has the main loop redo a skipped check. **The second recording was no better (1 of 10), so that was not the cause.** The change is kept, since a skipped check should be redone anyway.
+- **What the evidence now says:** the sensor's tap detector itself rejects most of these taps, more of them at 416 Hz (1 or 2 of 10) than at 52 Hz (5 or 6 of 10). That matches the user's very first report, at 416 Hz: taps "work, but not very reliably". Likely mechanism, not proven: the detector wants one clean jolt that falls back under the threshold within the shock window and stays there through the quiet window; a ringing head re-crosses the threshold and the event is discarded. Lower rates smooth the ringing, which would explain why 52 Hz does better.
+- **Ideas, none tried:** a threshold above the ringing but under the main jolt; the sensor's simpler wake-up function (a plain slope threshold with a minimum duration, no shock or quiet rules), with the lamp telling head from table itself from the buffered samples around the event (the head rings for about 0.2 s, a table knock for well under 0.1 s); marks from both detectors in one recording, to compare them on the same taps.
+
 ## Next steps
 
 1. Record taps and bumps on the assembled lamp, write the offline simulator of the tap detector and validate it against the marks, expose the remaining sensor parameters (timing windows, axis mask).

@@ -15,3 +15,8 @@ they say nothing about the settings to use.
 | `2026-12-22_bench_table_10taps_52hz.csv` | 30 s at 52 Hz, cued by the light going cold: 10 taps on the table (1.5 s to 9.0 s). 5 detector marks. |
 
 `../tools/knocks.py <file.csv> ...` lists the knocks in a recording.
+
+| File | What |
+|---|---|
+| `2026-12-22_bench_head_10taps_416hz.csv` | 10 s at 416 Hz, firmware `0x0000000B`: 10 taps on the head, 2 detector marks (the first two taps). |
+| `2026-12-22_bench_head_10taps_416hz_b.csv` | The same again with firmware `0x0000000C` (a skipped tap check is redone by the main loop): 10 taps, 1 detector mark. |
