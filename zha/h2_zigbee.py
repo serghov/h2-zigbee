@@ -123,6 +123,8 @@ class H2Cluster(XiaomiAqaraE1Cluster):
         tap_capture_data = _attr(0xFFD2, HexBytes, "r")
         tap_capture_info = _attr(0xFFD3, t.uint32_t, "r")
         tap_capture_uptime = _attr(0xFFD4, t.uint32_t, "r")
+        # Battery lamp only: cell voltage in mV (the standard attribute has 100 mV steps)
+        lamp_battery_mv = _attr(0xFFD5, t.uint32_t, "r")
         rule_var_0 = _attr(0xFFA0, t.int32s)
         rule_var_1 = _attr(0xFFA1, t.int32s)
         rule_var_2 = _attr(0xFFA2, t.int32s)

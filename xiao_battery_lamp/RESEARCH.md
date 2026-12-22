@@ -623,6 +623,16 @@ Files `recordings/2026-12-22_glued_head_10taps_52hz.csv` and `..._glued_desk_11k
 - `lamp_tap_filter` got first limits from this (threshold 250 mg, busy level 100 mg, at least 10 busy samples, hold-off 700 ms). Replayed offline on the same recordings: 10 of 10 head taps pass, 8 of 9 desk knocks rejected. **Tried by the user on the lamp: "this clearly needs more tuning"** (no details or recording yet). So the limits are not right; the next step is a recording with the filter active, to see what it decided against what the user did.
 - For now the lamp runs `rules/examples/lamp_toggle.c` at the user's request: a tap toggles between off and both colours at full (354 mireds, level 254), no filter, default threshold, hold-off 700 ms.
 
+## Version `0x00000011`: hourly battery report, cell voltage in mV; lamp 1 closed; overnight log started (2026-12-22)
+
+- **Why:** the bench Home Assistant had two battery values for the whole day, both from direct reads. The lamp only reports a change of 2 % or more with the LEDs off, and the reporting set-up the hub makes at pairing is lost with an erase. (The measurement itself was fine: 4.0 V, 84.5 %.)
+- **Hourly report:** once an hour (the first two minutes after start) the lamp sends battery voltage and percentage to the hub as a plain attribute report, whether they changed or not. **Not confirmed as received yet**: the bench log level did not show reports; `zigpy.zcl` debug logging is now on (until the bench Home Assistant restarts) to see the next one.
+- **Cell voltage in mV:** attribute 0xFFD5 on 0xFCC0 (`lamp_battery_mv` in the quirk), the mean of eight readings. Three reads in a row gave 3989, 3982, 3997 mV, so single reads scatter by about +-8 mV.
+- **Delivered by Zigbee update** to the closed lamp (battery build; this code never ran over USB): 0x10 -> 0x11 in 15.5 minutes, lamp back on the network, `lamp_tap_filter` still running, no faults.
+- **Lamp 1 is closed** (board hot-glued in the head, full case). Signal at the bench dongle about -61 dBm, link quality about 200, the same place as during the tests. While it was being moved around during assembly it read -94 to -96 dBm and rejoined once.
+- **Overnight log:** `tools/battery_log.sh` writes `recordings/2026-12-22_overnight_battery_log.csv`, one line per 10 minutes (cell mV, standard battery attributes, uptime, light state, link). What it can show: at the measured idle current (0.12 to 0.3 mA) ten hours are 2 to 3 mAh of 1200, a millivolt or two, less than the scatter of one reading. So it cannot give a consumption figure; it shows whether something is badly wrong (a few mA would be several percent) and whether the lamp restarted (uptime).
+- Two compiler warnings in the battery build (unused variables that only the bench build prints): harmless, not cleaned up.
+
 ## Next steps
 
 1. Record taps and bumps on the assembled lamp, write the offline simulator of the tap detector and validate it against the marks, expose the remaining sensor parameters (timing windows, axis mask).

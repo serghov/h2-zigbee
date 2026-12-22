@@ -16,7 +16,7 @@
 #include "nvm3_default.h"
 
 // The OTA build step reads this line (common/create_ota.cmake), hence the shared name.
-#define H2_FIRMWARE_VERSION  0x00000010  // increment for each OTA release
+#define H2_FIRMWARE_VERSION  0x00000011  // increment for each OTA release
 #define LAMP_MANUFACTURER_ID 0x115F      // same as the H2 images, so the same OTA setup serves both
 #define LAMP_IMAGE_TYPE_ID   0x4C50
 
@@ -42,6 +42,7 @@
 #define NVM3_KEY_LAMP_ERASE  0x0302      // set while an erase of everything is under way
 #define NVM3_KEY_LAMP_TAP    0x0303      // the tap sensor setting (LAMP_ATTR_TAP_SENSOR)
 #define LAMP_ATTR_TAP_SENSOR 0xFFD0      // on the rules cluster: 1 = tap sensor on (default), 0 = off
+#define LAMP_ATTR_BATTERY_MV  0xFFD5      // read only: cell voltage in mV
 #define REJOIN_RETRY_MS      300000      // parent lost and the stack gave up: try again this often,
 #define REJOIN_FIRST_MS      30000       // ... after a first try this soon and a second after twice that
 #define POLL_MAX_MS          3000        // longest idle poll a program may ask for (parents drop held messages)
@@ -561,6 +562,18 @@ int h2_rules_zcl_device_attr_bytes(uint16_t attr_id, uint8_t *out, uint8_t max)
 bool h2_rules_zcl_device_attr_get(uint16_t attr_id, uint32_t *value)
 {
   if (lamp_capture_attr_get(attr_id, value)) return true;
+  if (attr_id == LAMP_ATTR_BATTERY_MV) {
+    // The cell voltage in mV, for logging: the standard attribute only has 100 mV steps.
+    // The mean of eight readings; 0 = no reading.
+    uint32_t sum = 0;
+    for (int i = 0; i < 8; i++) {
+      uint32_t mv = lamp_hw_battery_mv();
+      if (mv == 0) { sum = 0; break; }
+      sum += mv;
+    }
+    *value = (sum + 4) / 8;
+    return true;
+  }
   if (attr_id != LAMP_ATTR_TAP_SENSOR) return false;
   *value = tap_setting ? 1 : 0;
   return true;
@@ -794,6 +807,38 @@ static uint8_t battery_half_percent(uint32_t mv)
   }
   return 0;
 }
+// The battery level is also sent to the hub once an hour whether it changed or not, so that
+// it never looks stale there (the reports the hub sets up only come when the value moves,
+// and that set-up is lost when the lamp is erased).
+#define BATTERY_SEND_PERIOD_MIN  60
+static void battery_send(void)
+{
+  if (sl_zigbee_af_network_state() != SL_ZIGBEE_JOINED_NETWORK) return;
+  uint8_t volts = 0, percent = 0;
+  if (sl_zigbee_af_read_server_attribute(LAMP_ENDPOINT, ZCL_POWER_CONFIG_CLUSTER_ID, ZCL_BATTERY_VOLTAGE_ATTRIBUTE_ID,
+                                         &volts, sizeof(volts)) != SL_ZIGBEE_ZCL_STATUS_SUCCESS
+      || sl_zigbee_af_read_server_attribute(LAMP_ENDPOINT, ZCL_POWER_CONFIG_CLUSTER_ID, ZCL_BATTERY_PERCENTAGE_REMAINING_ATTRIBUTE_ID,
+                                            &percent, sizeof(percent)) != SL_ZIGBEE_ZCL_STATUS_SUCCESS
+      || volts == 0) {
+    return;                            // nothing measured yet
+  }
+  uint8_t frame[] = {
+    0x18,                              // global command, server to client, no default response
+    sl_zigbee_af_next_sequence(),
+    0x0A,                              // report attributes
+    0x20, 0x00, ZCL_INT8U_ATTRIBUTE_TYPE, volts,
+    0x21, 0x00, ZCL_INT8U_ATTRIBUTE_TYPE, percent,
+  };
+  sl_zigbee_aps_frame_t aps = {
+    .profileId           = 0x0104,
+    .clusterId           = ZCL_POWER_CONFIG_CLUSTER_ID,
+    .sourceEndpoint      = LAMP_ENDPOINT,
+    .destinationEndpoint = 1,
+    .options             = SL_ZIGBEE_AF_DEFAULT_APS_OPTIONS | SL_ZIGBEE_APS_OPTION_ENCRYPTION,
+  };
+  (void)sl_zigbee_af_send_unicast(SL_ZIGBEE_OUTGOING_DIRECT, 0x0000, &aps, sizeof(frame), frame);
+}
+
 static void battery_report(uint32_t mv)
 {
   static uint8_t reported_percent = 0xFF;
@@ -849,6 +894,11 @@ static void status_event_handler(sl_zigbee_af_event_t *event)
                               (unsigned long)lamp_hw_battery_mv(), sl_zigbee_af_network_state(), xyz[0], xyz[1], xyz[2]);
 #endif
   bool recheck = battery_check();
+  static uint8_t minutes_since_send = BATTERY_SEND_PERIOD_MIN - 2;   // the first one two minutes after start
+  if (!recheck && ++minutes_since_send >= BATTERY_SEND_PERIOD_MIN) {
+    minutes_since_send = 0;
+    battery_send();
+  }
   if (!tap_ready && !h2_safe_mode_active()) {
     // The sensor did not answer at start: keep trying, once a minute.
     lamp_hw_tap_stop();
