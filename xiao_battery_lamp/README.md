@@ -1,0 +1,22 @@
+# xiao_battery_lamp
+
+Zigbee firmware for a battery desk lamp converted to a Seeed XIAO MG24 Sense (EFR32MG24B220).
+Hardware notes and the project log are in `RESEARCH.md`; photos in `pics/`.
+
+No firmware sources yet. So far this folder holds the log, the photos and the flashing and
+debug tools.
+
+## Tools
+
+All of them work through the XIAO's own USB port. They use `../swd_flasher/openocd_efr32mg24.cfg`
+and the flasher in the project folder above this repository (`<project>/flasher/flash.sh`).
+
+    tools/probe.sh id                 # debug-port ID and lock state
+    tools/probe.sh dump <name>        # verified flash dump into <project>/dumps/lamp_<name>/
+    tools/probe.sh console            # serial output at 115200
+    tools/probe.sh reset
+    tools/flash.sh <bootloader.bin> <application.bin>
+    tools/flash.sh --full <image.bin>
+
+The tools refuse to run unless exactly one XIAO MG24 is connected and no Pico debug probe is
+plugged in.
