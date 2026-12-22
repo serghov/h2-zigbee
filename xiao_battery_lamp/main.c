@@ -28,6 +28,9 @@
  *
  ******************************************************************************/
 #include "sl_component_catalog.h"
+#include "em_cmu.h"
+#include "em_gpio.h"
+#include "lamp_board.h"
 #include "sl_main_init.h"
 #if defined(SL_CATALOG_POWER_MANAGER_PRESENT)
 #include "sl_power_manager.h"
@@ -47,6 +50,12 @@ int nodeMain(void)
 int main(void)
 #endif
 {
+  // Lamp: the LED transistor gates have no pull-downs, so drive them low before the clocks,
+  // the settings store and the Zigbee stack start (that takes a noticeable time).
+  CMU_ClockEnable(cmuClock_GPIO, true);
+  GPIO_PinModeSet(LAMP_WHITE_PORT, LAMP_WHITE_PIN, gpioModePushPull, 0);
+  GPIO_PinModeSet(LAMP_AMBER_PORT, LAMP_AMBER_PIN, gpioModePushPull, 0);
+
   // Initialize Silicon Labs device, system, service(s) and protocol stack(s).
   // Note that if the kernel is present, the start task will be started and software component
   // configuration will take place there.

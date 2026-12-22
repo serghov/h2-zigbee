@@ -261,7 +261,7 @@ The user asked for the H2 rule interpreter in the lamp so behaviour can be tuned
 - Rate with the 250 ms short poll: 41 % after 6.5 minutes, so about 16 minutes for 190 kB, four times the first try.
 - **Result: complete.** 981 s from the install call to the lamp reporting `0x00000003`. It restarted into the new version and was still on the network (same PAN and address). Nothing odd on later restarts so far, without erasing the OTA slot at start as the H2 firmware does.
 
-## Joining, erasing and start-up behaviour (2026-12-22, version `0x00000004`; flashed, the new behaviours NOT yet exercised)
+## Joining, erasing and start-up behaviour (2026-12-22, version `0x00000004`; erase gesture and both blink patterns confirmed by the user on `0x00000005`)
 
 Decided by the user:
 
@@ -269,6 +269,8 @@ Decided by the user:
 - **Blink patterns:** three quick amber blinks when the erase gesture is recognised; two slow white pulses when the lamp has joined a new network. **No pattern while searching.**
 - **Off a network** the lamp looks for an open one for 3 minutes after power-up, or after it was removed from its network, silently, then stops. It stays usable as a plain lamp (tap) meanwhile and afterwards.
 - **Light after power-up** follows the standard Zigbee settings (StartUpOnOff, StartUpCurrentLevel, StartUpColorTemperature, which ZHA shows as "power-on behavior" and so on), and **a rule program can take it over**: it gets `H2_EV_POWER` (value 1 if the light was on when power was lost) and returns 1 after setting the light itself.
+
+**Tested by the user on battery (2026-12-22, version `0x00000005`):** after the lamp was removed from the bench ZHA, the five-power-cycle erase and the join were done by hand; "both animations worked" (the amber blinks and the white pulses). Not reported separately: the 3-minute search window ending, the start-up settings, the power-on event.
 
 How it is built:
 
@@ -287,11 +289,48 @@ How it is built:
 - **Public variables work**: all six read back with the values the program set at start (0, 40, 555, 254, 300, 8).
 - **Crash found and fixed.** Writing the "step" variable made the program switch the light on, and the lamp took a bus fault (null pointer) in the SDK's Level Control plugin: `sl_zigbee_af_on_off_cluster_set_value_cb()` ends in `moveToLevelHandler()`, which reads the endpoint of "the command being handled", and there is none when the switch comes from the firmware itself and no cluster command has arrived since start. The tap toggle used the same call, so a tap right after power-up would have crashed too; earlier taps worked only because a command had been handled before. From `0x00000005` the firmware writes the On/Off attribute directly and has its own short fade (the LED outputs move to their target at full scale per 250 ms), which also smooths changes a program makes.
 - **After the fix** (written from Home Assistant, read back as light state): step 1 -> on at level 40; step 2 -> level 254; night level changed to 120, step 1 -> level 120; step 0 -> off. Colour temperature attribute read directly: 555 in step 1, 300 in step 2. No faults.
-- **Open:** Home Assistant's light entity does not follow colour changes the lamp makes itself (it kept showing 3389 K); level and on/off changes do arrive. Not looked into (reporting configuration for colour temperature is the first suspect).
-- **Not tried:** the tap stepping through the presets by hand, the tap-threshold variable, the power-on event, the Home Assistant panel.
+- **Home Assistant does not show colour changes the lamp makes itself; this is on the ZHA side, not in the firmware** (looked into on 2026-12-22). Level and on/off changes show at once. For colour:
+  - The lamp's reporting table, as ZHA configured it at pairing: on/off 0 to 900 s, level 1 to 900 s, colour temperature **30** to 900 s minimum interval, all bound to the coordinator.
+  - With `zigpy.zcl` debug logging on for one change: the lamp sent `Color:Report_Attributes(0x0007 = 300)` in the same second as the level report, and ZHA answered it with a default response.
+  - The light entity kept its old colour for the 45 s watched. So ZHA receives and stores the report but its light entity does not act on unsolicited colour reports.
+  - Nothing to fix in the firmware. If it matters, the place to look is ZHA's light entity (or a refresh of the entity from an automation). The 30 s minimum interval would additionally delay a second colour change made within 30 s of the first.
+- **Tried by the user (2026-12-22):** taps with the demo program loaded (reported as tested, no problem mentioned). **Not tried:** the tap-threshold variable, the power-on event, the Home Assistant panel.
 - **Safe mode did its job in passing:** the crash restarted the lamp once, it came back in normal mode on the network.
 
 **New tool:** `tools/flash_app.sh <application.bin>` writes only the application pages over USB and leaves the bootloader and the settings store alone, so the lamp keeps its network and rule program. `tools/flash.sh` still erases everything.
+
+## Independent review and fixes (2026-12-22, version `0x00000006`)
+
+A separate reviewer read everything added since the first commit (lamp application, hardware module, configuration, shared rule-engine changes, the Zigbee transport, the tools) against the SDK sources, without building or running anything. The findings I checked against the SDK myself are marked "verified". Fixed in `0x00000006` unless it says otherwise.
+
+| # | Finding | Status |
+|---|---|---|
+| 1 | After losing its parent the stack makes 4 rejoin attempts and then stops for good; nothing restarted it, so a lamp that was on while the hub was down stayed unreachable until power-cycled (verified: `SL_ZIGBEE_AF_REJOIN_ATTEMPTS_MAX 4`, `end-device-move.c`) | Fixed: every 5 minutes, if on a network without a parent, the move is started again. **Not tested** (needs the coordinator off for a while) |
+| 2 | A brown-out reset counted as a power cycle, so a cell running down could complete the erase gesture and wipe the lamp | Fixed: only a power-on reset counts as "switched on"; the gesture is ignored while the battery reads low; low-battery cutoff added (below). Not tested with a weak cell |
+| 3 | Safe-mode thresholds were those of a mains switch: 13 short sessions on the base switch, or four quick tool resets, put the lamp in safe mode (dark, tap dead) across power cycles | Fixed: thresholds can be set per device in `h2_variant.h`; on the lamp power-ups do not count and a start is healthy after 10 s. Crashes and software resets still count 4 each, so four tool resets or flashes within 10 s of each other would still do it |
+| 4 | A program setting the level while the Level Control plugin runs a fade trips an SDK assert and resets the lamp (verified: `level-control.c` asserts on level versus target) | Fixed: the plugin's fade is cancelled before local level and on/off writes. **Tested:** program sets 254 two seconds into a 6 s fade up and a 6 s fade down: no reset, level 254 afterwards |
+| 5 | The gates were first driven low late in start-up (after clocks, settings store, crypto and stack start), and float during a bootloader install | Partly fixed: `main()` drives them low as its first statements. During an OTA install the bootloader runs and they float; only pull-down resistors on `R2`/`R3` close that. Visible effect never measured |
+| 6 | "On" from the hub always went to full brightness (OnLevel default `0xFE`), while a tap kept the old level; every hub fade wrote the level to flash step by step | Fixed: OnLevel `0xFF` (previous level), and attribute writes to the settings store are deferred by 2 s. **Tested:** 30 %, off, on from Home Assistant gives 76 of 254 |
+| 7 | The erase gesture cleared its counter 3 s before erasing, so a sixth flick cancelled it after the blinks; power loss during the erase could leave a half-erased store | Fixed: an "erase pending" mark is written first and the erase is finished at the next start. Not re-tested by hand |
+| 8 | `flash_app.sh` wrote the vector table first with no retry, so an interrupted run left a startable half-written application; it accepted any image, including an H2 one or an empty file | Fixed: first page erased first and written last; image must contain the lamp's model name; empty or tiny files refused. **Tested:** normal run, and an `h2_dimmer.bin` is refused |
+| 9 | The tools let OpenOCD take the first CMSIS-DAP probe it found | Fixed: OpenOCD is pinned to the XIAO's USB serial number, also when the project's `flasher/flash.sh` is used (through a small wrapper put on the path). **Tested** with `probe.sh id` and `flash_app.sh`; `flash.sh` not re-run |
+| 10 | The millisecond clock built from the sleep timer wrapped every 36 hours, which could leave the search window open for ever | Fixed: uses the SDK's 32-bit millisecond tick |
+| 11 | `device()` calls were outside the per-event action limit, so a looping program could hold the processor until the watchdog reset | Fixed in `common/h2_rules.c` (call 20 counts as an action); setting the tap threshold to the value it already has does nothing |
+| 12 | Tap threshold and poll interval set by a program stayed after the program was erased | Fixed: restored when the engine stops a program |
+| 13 | A program could set the idle poll to 10 s, longer than a parent keeps messages | Limited to 3 s for now. The bench dongle's actual hold time is not known |
+| 14 | No handling of a motion sensor that stops answering or loses its set-up | Fixed: shorter I2C wait with an abort, back-off to a 2 s check with a fresh set-up after 10 misses, and a set-up check once a minute. Not tested (needs a fault) |
+| 15 | `h2_rules_zcl.c`: any node on the network can write the rule attributes (as on the H2 firmware, by design); an off-by-one in the length check for program read-back; replies always to endpoint 1; reachable before the engine is initialised on the erase path | Length check and the erase-path case fixed. Open by design: no authentication; fixed reply endpoint |
+| 16 | After a restart that was not a power-up, the program's start-up event ran before the light state was put back | Fixed: the state is put back 1 ms after start; after a power-up the program is asked once it has had its start-up event |
+
+The reviewer found no behaviour change for `h2_dimmer` and `h2_switch` from the shared-code changes. With the further shared changes of this round (`h2_safe.h` now includes `h2_variant.h` and has two overridable values; call 20 counted) both H2 variants were rebuilt as release builds and compile; they have not been run on H2 hardware.
+
+**Low-battery cutoff (new):** below 3200 mV on three readings in a row (5 s apart) the light is kept off, the Zigbee state untouched; it returns above 3400 mV. Checked at start (one reading) and once a minute. One reading of 3246 mV was seen on a 4.03 V supply five seconds after the light came on at full, which is why one reading is not enough; where that sag comes from is not understood. Not tested with a low cell.
+
+**An earlier puzzle explained, probably:** before `0x00000005` every local toggle crashed in the SDK (finding in "Rule programs over Zigbee"), after the attribute had been written. The lamp restarted and came up in the new state, which looked like a toggle that "works but not very reliably" when the user first tried taps.
+
+**Left for the sleep work** (from the review): the configuration keeps an unjoined lamp awake; the console pins face an unpowered USB chip on battery (possible leakage, noise into the command line); the watchdog does not count in the deep sleep mode; the once-a-minute status print costs an ADC and an I2C read; the motion sensor runs at 416 Hz; the fast-poll flag is a single bit shared with the SDK.
+
+**To check on the bench** (the reviewer could not tell from the sources): whether the LEDs are fully dark with the gates low and how bright the floating-gate glow at start and during an OTA install is; behaviour as the cell runs down; whether one press of the base switch can count as more than one power-up; whether the leave message goes out before the erase when the lamp is on a network; whether the network survives the larger settings store across an OTA.
 
 ## Next steps
 

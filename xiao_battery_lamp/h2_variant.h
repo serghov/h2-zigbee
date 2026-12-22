@@ -13,4 +13,9 @@
 // Short here, because the lamp waits for it before it decides whether to light up.
 #define BOOT_EVENT_DELAY_MS    50
 
+// Safe mode (../common/h2_safe.h): the lamp is switched at its supply all the time, so boots
+// after a power-up do not count towards it, and a start counts as healthy after 10 s.
+#define H2_SAFE_POWER_WEIGHT   0
+#define H2_SAFE_HEALTHY_S      10
+
 #endif // H2_VARIANT_H

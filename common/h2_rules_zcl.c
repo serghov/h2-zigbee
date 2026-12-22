@@ -89,7 +89,8 @@ bool h2_rules_zcl_message(uint8_t endpoint, uint16_t source_node, const uint8_t 
     appResponseData[appResponseLength++] = (uint8_t)(attr_id >> 8);
 
     if (attr_id == H2_RULES_ATTR_DATA) {                      // the installed program, a piece per read
-      if (appResponseLength + 2 + 2 + H2_RULES_READ_CHUNK > limit) {
+      // status, type, string length, then the piece: 2 bytes of offset and the data
+      if (appResponseLength + 3 + 2 + H2_RULES_READ_CHUNK > limit) {
         appResponseLength -= 2;
         break;
       }

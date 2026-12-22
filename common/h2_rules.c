@@ -234,7 +234,7 @@ static uint64_t helper(h2_bpf_vm_t *m, uint32_t id, const uint64_t a[5], bool *o
   // Host functions that drive hardware or print are limited per event, like radio
   // messages: an event must stay short however the program loops, or it would starve
   // the watchdog.
-  if (id == 1 || id == 3 || id == 6 || id == 7 || id == 12 || id == 13) {
+  if (id == 1 || id == 3 || id == 6 || id == 7 || id == 12 || id == 13 || id == 20) {
     if (actions_left == 0) return (uint64_t)-1;
     actions_left--;
   }

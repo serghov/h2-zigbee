@@ -17,7 +17,9 @@ uint32_t lamp_hw_battery_mv(void);
 
 // Motion sensor. Start returns false if the sensor does not answer.
 bool lamp_hw_tap_start(uint8_t threshold);       // threshold in 62.5 mg steps
-bool lamp_hw_tap_poll(uint8_t *source);          // true if a tap happened since the last call
+bool lamp_hw_tap_poll(uint8_t *source);          // true if a tap happened since the last call; on false,
+                                                 // *source is 0xFF if the sensor did not answer, else 0
+bool lamp_hw_tap_configured(void);               // false if the sensor lost its set-up or does not answer
 bool lamp_hw_acceleration_mg(int16_t xyz[3]);
 
 // External SPI flash: read its ID, send it to deep power-down, read again.

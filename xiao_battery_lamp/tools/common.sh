@@ -17,5 +17,16 @@ require_xiao_probe() {
     if lsusb -d "$PICO_USB_ID" >/dev/null 2>&1; then
         echo "a Pico debug probe is also plugged in; unplug it first"; exit 2
     fi
+    # Pin OpenOCD to this XIAO by its USB serial number, so no other CMSIS-DAP probe on the
+    # machine can be picked instead.
+    local port; port=$(ls /dev/serial/by-id/*XIAO_MG24*CMSIS-DAP_* 2>/dev/null | head -1)
+    XIAO_SERIAL=$(basename "${port:-}" | sed -n 's/.*CMSIS-DAP_\([0-9A-Fa-f]*\)-if.*/\1/p')
+    [ -n "$XIAO_SERIAL" ] || { echo "could not read the XIAO's USB serial number"; exit 2; }
+    # The project's flasher calls plain "openocd"; give it one that adds the serial number.
+    OCD_SHIM="$H2_DIR/flasher/work-lamp-shim"; mkdir -p "$OCD_SHIM"
+    printf '#!/bin/bash\nexec %q -c "adapter serial %s" "$@"\n' "$(command -v openocd)" "$XIAO_SERIAL" > "$OCD_SHIM/openocd"
+    chmod +x "$OCD_SHIM/openocd"
 }
-ocd() { openocd -f interface/cmsis-dap.cfg -f "$OCD_CFG" "$@"; }
+ocd() { openocd -c "adapter serial $XIAO_SERIAL" -f interface/cmsis-dap.cfg -f "$OCD_CFG" "$@"; }
+# True if the file is a build of this firmware (the model name is in the image).
+is_lamp_image() { [ -s "$1" ] && grep -q -a "xiao_battery_lamp" "$1"; }

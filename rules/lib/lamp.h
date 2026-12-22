@@ -19,9 +19,9 @@ H2_INLINE long lamp_color_get(void)          { return device(2, 2, 0, 0); }
 H2_INLINE long lamp_level_get(void)          { return device(2, 1, 0, 0); }   // 1..254
 H2_INLINE long lamp_battery_mv(void)         { return device(2, 3, 0, 0); }
 // Tap sensitivity: threshold in steps of 62.5 mg (1..31, lower = more sensitive); 0 = the
-// firmware default. Kept until the program is replaced or the lamp restarts.
+// firmware default. Back to the default when the program is replaced or erased.
 H2_INLINE long lamp_tap_threshold(long steps) { return device(3, steps, 0, 0); }
-// How often the lamp asks its parent for messages while idle, in milliseconds (250..10000);
+// How often the lamp asks its parent for messages while idle, in milliseconds (250..3000);
 // 0 = the firmware default. Shorter reacts faster and uses more battery.
 H2_INLINE long lamp_poll_ms(long ms)          { return device(4, ms, 0, 0); }
 

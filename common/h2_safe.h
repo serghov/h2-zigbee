@@ -20,10 +20,18 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "h2_variant.h"
 
+// A variant may set its own values in h2_variant.h (the battery lamp does: its power switch
+// is used all day, so power-ups must not count and a start is healthy much sooner).
 #define H2_SAFE_FAIL_LIMIT   3
 #define H2_SAFE_CRASH_WEIGHT 4
+#ifndef H2_SAFE_POWER_WEIGHT
+#define H2_SAFE_POWER_WEIGHT 1    // weight of a boot after power-on, brown-out or reset pin
+#endif
+#ifndef H2_SAFE_HEALTHY_S
 #define H2_SAFE_HEALTHY_S    60
+#endif
 #define H2_SAFE_EXIT_MIN     30
 #define H2_SAFE_JOIN_RETRY_S 30   // in safe mode without a network: try to join this often
 

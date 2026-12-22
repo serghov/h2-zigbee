@@ -102,9 +102,12 @@ static bool imu_xfer(uint16_t flags, uint8_t *a, uint16_t alen, uint8_t *b, uint
   seq.buf[0].data = a; seq.buf[0].len = alen;
   seq.buf[1].data = b; seq.buf[1].len = blen;
   I2C_TransferReturn_TypeDef r = I2C_TransferInit(I2C0, &seq);
-  uint32_t guard = 200000;
+  uint32_t guard = 20000;                                     // a stuck bus must not hold the processor for long
   while (r == i2cTransferInProgress && --guard) {
     r = I2C_Transfer(I2C0);
+  }
+  if (r != i2cTransferDone) {
+    I2C0->CMD = I2C_CMD_ABORT;
   }
   return r == i2cTransferDone;
 }
@@ -147,11 +150,23 @@ bool lamp_hw_tap_start(uint8_t threshold)
 bool lamp_hw_tap_poll(uint8_t *source)
 {
   uint8_t src = 0;
-  if (!imu_read(0x1C, &src, 1) || !(src & 0x40)) {            // TAP_SRC, bit 6: tap since the last read
+  if (!imu_read(0x1C, &src, 1)) {                             // TAP_SRC
+    if (source) *source = 0xFF;                               // the sensor did not answer
+    return false;
+  }
+  if (!(src & 0x40)) {                                        // bit 6: tap since the last read
+    if (source) *source = 0;
     return false;
   }
   if (source) *source = src;
   return true;
+}
+
+// True if the sensor still has the tap set-up (it loses it if its supply dips).
+bool lamp_hw_tap_configured(void)
+{
+  uint8_t cfg = 0;
+  return imu_read(0x58, &cfg, 1) && cfg == 0x8F;
 }
 
 bool lamp_hw_acceleration_mg(int16_t xyz[3])
