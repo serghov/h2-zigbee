@@ -1,0 +1,26 @@
+// Hardware of the lamp: LED channels, battery voltage, motion sensor, external flash, antenna switch.
+#ifndef LAMP_HW_H
+#define LAMP_HW_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+// Gates low, unused parts of the board switched off, antenna switch set. Call first thing at start.
+void lamp_hw_init(void);
+
+// LED channels, each 0 (off) to 1000 (full duty). While either is above zero the processor is
+// kept out of the sleep modes that would stop the PWM timer.
+void lamp_hw_set_leds(uint32_t white, uint32_t amber);
+
+// Cell voltage in millivolts, 0 if the conversion did not finish.
+uint32_t lamp_hw_battery_mv(void);
+
+// Motion sensor. Start returns false if the sensor does not answer.
+bool lamp_hw_tap_start(uint8_t threshold);       // threshold in 62.5 mg steps
+bool lamp_hw_tap_poll(uint8_t *source);          // true if a tap happened since the last call
+bool lamp_hw_acceleration_mg(int16_t xyz[3]);
+
+// External SPI flash: read its ID, send it to deep power-down, read again.
+void lamp_hw_flash_power_down(uint8_t id_before[3], uint8_t id_after[3]);
+
+#endif

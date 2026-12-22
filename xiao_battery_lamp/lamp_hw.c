@@ -1,0 +1,223 @@
+// Hardware of the lamp. See lamp_board.h for the pins and RESEARCH.md for where they come from.
+#include <stddef.h>
+#include "em_gpio.h"
+#include "em_cmu.h"
+#include "em_timer.h"
+#include "em_i2c.h"
+#include "em_iadc.h"
+#include "sl_udelay.h"
+#include "sl_power_manager.h"
+#include "lamp_board.h"
+#include "lamp_hw.h"
+
+#define PWM_HZ 1000
+
+static uint32_t pwm_top;
+static bool leds_lit;
+
+static void pwm_init(void)
+{
+  CMU_ClockEnable(cmuClock_TIMER0, true);
+  TIMER_Init_TypeDef init = TIMER_INIT_DEFAULT;
+  init.enable = false;
+  TIMER_Init(TIMER0, &init);
+  TIMER_InitCC_TypeDef cc = TIMER_INITCC_DEFAULT;
+  cc.mode = timerCCModePWM;
+  TIMER_InitCC(TIMER0, 0, &cc);
+  TIMER_InitCC(TIMER0, 1, &cc);
+  pwm_top = CMU_ClockFreqGet(cmuClock_TIMER0) / PWM_HZ - 1;
+  TIMER_TopSet(TIMER0, pwm_top);
+  TIMER_CompareSet(TIMER0, 0, 0);
+  TIMER_CompareSet(TIMER0, 1, 0);
+  GPIO->TIMERROUTE[0].CC0ROUTE = (LAMP_WHITE_PORT << _GPIO_TIMER_CC0ROUTE_PORT_SHIFT) | (LAMP_WHITE_PIN << _GPIO_TIMER_CC0ROUTE_PIN_SHIFT);
+  GPIO->TIMERROUTE[0].CC1ROUTE = (LAMP_AMBER_PORT << _GPIO_TIMER_CC1ROUTE_PORT_SHIFT) | (LAMP_AMBER_PIN << _GPIO_TIMER_CC1ROUTE_PIN_SHIFT);
+}
+
+void lamp_hw_set_leds(uint32_t white, uint32_t amber)
+{
+  bool lit = (white != 0) || (amber != 0);
+  if (lit && !leds_lit) {
+    // The timer only runs in the lighter sleep mode, so hold the processor there while lit.
+    sl_power_manager_add_em_requirement(SL_POWER_MANAGER_EM1);
+    TIMER_CompareSet(TIMER0, 0, 0);
+    TIMER_CompareSet(TIMER0, 1, 0);
+    GPIO->TIMERROUTE[0].ROUTEEN = GPIO_TIMER_ROUTEEN_CC0PEN | GPIO_TIMER_ROUTEEN_CC1PEN;
+    TIMER_Enable(TIMER0, true);
+  }
+  if (lit) {
+    TIMER_CompareBufSet(TIMER0, 0, (uint32_t)((uint64_t)(pwm_top + 1) * white / 1000u));
+    TIMER_CompareBufSet(TIMER0, 1, (uint32_t)((uint64_t)(pwm_top + 1) * amber / 1000u));
+  } else if (leds_lit) {
+    // Off: stop the timer and hand the pins back to plain outputs, which are low and stay low in sleep.
+    TIMER_Enable(TIMER0, false);
+    GPIO->TIMERROUTE[0].ROUTEEN = 0;
+    GPIO_PinOutClear(LAMP_WHITE_PORT, LAMP_WHITE_PIN);
+    GPIO_PinOutClear(LAMP_AMBER_PORT, LAMP_AMBER_PIN);
+    sl_power_manager_remove_em_requirement(SL_POWER_MANAGER_EM1);
+  }
+  leds_lit = lit;
+}
+
+// ---------------------------------------------------------------- battery voltage
+static void vbat_init(void)
+{
+  GPIO_PinModeSet(LAMP_VBAT_EN_PORT, LAMP_VBAT_EN_PIN, gpioModePushPull, 0);
+  CMU_ClockEnable(cmuClock_IADC0, true);
+  CMU_ClockSelectSet(cmuClock_IADCCLK, cmuSelect_FSRCO);
+  IADC_Init_t init = IADC_INIT_DEFAULT;
+  IADC_AllConfigs_t configs = IADC_ALLCONFIGS_DEFAULT;
+  IADC_InitSingle_t single = IADC_INITSINGLE_DEFAULT;
+  IADC_SingleInput_t input = IADC_SINGLEINPUT_DEFAULT;
+  init.srcClkPrescale = IADC_calcSrcClkPrescale(IADC0, 20000000, 0);
+  configs.configs[0].reference = iadcCfgReferenceInt1V2;
+  configs.configs[0].vRef = 1210;
+  configs.configs[0].analogGain = iadcCfgAnalogGain0P5x;      // full scale 2.42 V at the pin
+  configs.configs[0].adcClkPrescale = IADC_calcAdcClkPrescale(IADC0, 10000000, 0, iadcCfgModeNormal, init.srcClkPrescale);
+  input.posInput = iadcPosInputPortDPin4;
+  input.negInput = iadcNegInputGnd;
+  IADC_init(IADC0, &init, &configs);
+  IADC_initSingle(IADC0, &single, &input);
+  GPIO->CDBUSALLOC |= GPIO_CDBUSALLOC_CDEVEN0_ADC0;           // PD04 is an even pin on the C/D bus
+}
+
+uint32_t lamp_hw_battery_mv(void)
+{
+  GPIO_PinOutSet(LAMP_VBAT_EN_PORT, LAMP_VBAT_EN_PIN);
+  sl_udelay_wait(3000);
+  IADC_command(IADC0, iadcCmdStartSingle);
+  uint32_t guard = 100000;
+  while (!(IADC0->STATUS & IADC_STATUS_SINGLEFIFODV) && --guard) {
+  }
+  uint32_t raw = guard ? IADC_pullSingleFifoResult(IADC0).data : 0;
+  GPIO_PinOutClear(LAMP_VBAT_EN_PORT, LAMP_VBAT_EN_PIN);
+  return raw * 2u * 2420u / 4095u;                            // the divider halves the cell voltage
+}
+
+// ---------------------------------------------------------------- motion sensor
+static bool imu_xfer(uint16_t flags, uint8_t *a, uint16_t alen, uint8_t *b, uint16_t blen)
+{
+  I2C_TransferSeq_TypeDef seq;
+  seq.addr = LAMP_IMU_I2C_ADDR << 1;
+  seq.flags = flags;
+  seq.buf[0].data = a; seq.buf[0].len = alen;
+  seq.buf[1].data = b; seq.buf[1].len = blen;
+  I2C_TransferReturn_TypeDef r = I2C_TransferInit(I2C0, &seq);
+  uint32_t guard = 200000;
+  while (r == i2cTransferInProgress && --guard) {
+    r = I2C_Transfer(I2C0);
+  }
+  return r == i2cTransferDone;
+}
+static bool imu_write(uint8_t reg, uint8_t value)
+{
+  uint8_t buf[2] = { reg, value };
+  return imu_xfer(I2C_FLAG_WRITE, buf, 2, NULL, 0);
+}
+static bool imu_read(uint8_t reg, uint8_t *data, uint16_t len)
+{
+  return imu_xfer(I2C_FLAG_WRITE_READ, &reg, 1, data, len);
+}
+
+bool lamp_hw_tap_start(uint8_t threshold)
+{
+  // The sensor and its I2C pull-ups are powered from this pin.
+  GPIO_PinModeSet(LAMP_IMU_PWR_PORT, LAMP_IMU_PWR_PIN, gpioModePushPull, 1);
+  GPIO_PinModeSet(LAMP_IMU_SDA_PORT, LAMP_IMU_SDA_PIN, gpioModeWiredAnd, 1);
+  GPIO_PinModeSet(LAMP_IMU_SCL_PORT, LAMP_IMU_SCL_PIN, gpioModeWiredAnd, 1);
+  sl_udelay_wait(40000);                                      // sensor start-up
+  CMU_ClockEnable(cmuClock_I2C0, true);
+  GPIO->I2CROUTE[0].SDAROUTE = (LAMP_IMU_SDA_PORT << _GPIO_I2C_SDAROUTE_PORT_SHIFT) | (LAMP_IMU_SDA_PIN << _GPIO_I2C_SDAROUTE_PIN_SHIFT);
+  GPIO->I2CROUTE[0].SCLROUTE = (LAMP_IMU_SCL_PORT << _GPIO_I2C_SCLROUTE_PORT_SHIFT) | (LAMP_IMU_SCL_PIN << _GPIO_I2C_SCLROUTE_PIN_SHIFT);
+  GPIO->I2CROUTE[0].ROUTEEN = GPIO_I2C_ROUTEEN_SDAPEN | GPIO_I2C_ROUTEEN_SCLPEN;
+  I2C_Init_TypeDef init = I2C_INIT_DEFAULT;
+  I2C_Init(I2C0, &init);
+
+  uint8_t who = 0;
+  if (!imu_read(0x0F, &who, 1) || who != 0x6A) {              // WHO_AM_I of the LSM6DS3TR-C
+    return false;
+  }
+  // Tap detection inside the sensor, flag latched until read (ST application note AN5130).
+  return imu_write(0x10, 0x60)                                // CTRL1_XL: 416 Hz, +-2 g
+         && imu_write(0x58, 0x8F)                             // TAP_CFG: functions on, tap on X/Y/Z, latched
+         && imu_write(0x59, threshold & 0x1F)                 // TAP_THS_6D
+         && imu_write(0x5A, 0x06)                             // INT_DUR2: quiet and shock windows
+         && imu_write(0x5B, 0x00);                            // WAKE_UP_THS: single taps only
+}
+
+bool lamp_hw_tap_poll(uint8_t *source)
+{
+  uint8_t src = 0;
+  if (!imu_read(0x1C, &src, 1) || !(src & 0x40)) {            // TAP_SRC, bit 6: tap since the last read
+    return false;
+  }
+  if (source) *source = src;
+  return true;
+}
+
+bool lamp_hw_acceleration_mg(int16_t xyz[3])
+{
+  uint8_t a[6];
+  if (!imu_read(0x28, a, 6)) {                                // OUTX_L_XL .. OUTZ_H_XL, 0.061 mg per count
+    return false;
+  }
+  for (int i = 0; i < 3; i++) {
+    xyz[i] = (int16_t)((int32_t)(int16_t)(a[2 * i] | (a[2 * i + 1] << 8)) * 61 / 1000);
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------- external flash
+static void flash_clock_byte(uint8_t out, uint8_t *in)
+{
+  uint8_t v = 0;
+  for (int i = 7; i >= 0; i--) {
+    if (out & (1u << i)) GPIO_PinOutSet(LAMP_FLASH_MOSI_PORT, LAMP_FLASH_MOSI_PIN);
+    else GPIO_PinOutClear(LAMP_FLASH_MOSI_PORT, LAMP_FLASH_MOSI_PIN);
+    sl_udelay_wait(2);
+    GPIO_PinOutSet(LAMP_FLASH_CLK_PORT, LAMP_FLASH_CLK_PIN);
+    v = (uint8_t)((v << 1) | GPIO_PinInGet(LAMP_FLASH_MISO_PORT, LAMP_FLASH_MISO_PIN));
+    sl_udelay_wait(2);
+    GPIO_PinOutClear(LAMP_FLASH_CLK_PORT, LAMP_FLASH_CLK_PIN);
+  }
+  if (in) *in = v;
+}
+static void flash_read_id(uint8_t id[3])
+{
+  GPIO_PinOutClear(LAMP_FLASH_CS_PORT, LAMP_FLASH_CS_PIN);
+  flash_clock_byte(0x9F, NULL);
+  for (int i = 0; i < 3; i++) flash_clock_byte(0, &id[i]);
+  GPIO_PinOutSet(LAMP_FLASH_CS_PORT, LAMP_FLASH_CS_PIN);
+}
+void lamp_hw_flash_power_down(uint8_t id_before[3], uint8_t id_after[3])
+{
+  GPIO_PinModeSet(LAMP_FLASH_CS_PORT, LAMP_FLASH_CS_PIN, gpioModePushPull, 1);
+  GPIO_PinModeSet(LAMP_FLASH_CLK_PORT, LAMP_FLASH_CLK_PIN, gpioModePushPull, 0);
+  GPIO_PinModeSet(LAMP_FLASH_MOSI_PORT, LAMP_FLASH_MOSI_PIN, gpioModePushPull, 0);
+  GPIO_PinModeSet(LAMP_FLASH_MISO_PORT, LAMP_FLASH_MISO_PIN, gpioModeInputPull, 1);
+  flash_read_id(id_before);
+  GPIO_PinOutClear(LAMP_FLASH_CS_PORT, LAMP_FLASH_CS_PIN);
+  flash_clock_byte(0xB9, NULL);                               // deep power-down
+  GPIO_PinOutSet(LAMP_FLASH_CS_PORT, LAMP_FLASH_CS_PIN);
+  sl_udelay_wait(100);
+  flash_read_id(id_after);
+  // Leave the lines quiet: chip select high (it also has a pull-up), the rest low, no pull on the input.
+  GPIO_PinModeSet(LAMP_FLASH_MISO_PORT, LAMP_FLASH_MISO_PIN, gpioModeDisabled, 0);
+}
+
+// ---------------------------------------------------------------- start
+void lamp_hw_init(void)
+{
+  CMU_ClockEnable(cmuClock_GPIO, true);
+  // Gates low before anything else: there are no pull-down resistors on the board.
+  GPIO_PinModeSet(LAMP_WHITE_PORT, LAMP_WHITE_PIN, gpioModePushPull, 0);
+  GPIO_PinModeSet(LAMP_AMBER_PORT, LAMP_AMBER_PIN, gpioModePushPull, 0);
+  // User LED off and left off. (The red charge LED is wired to the charger and only lights on USB power.)
+  GPIO_PinModeSet(LAMP_USERLED_PORT, LAMP_USERLED_PIN, gpioModePushPull, 1);
+  // Microphone supply off (the board also pulls this low).
+  GPIO_PinModeSet(LAMP_MIC_EN_PORT, LAMP_MIC_EN_PIN, gpioModePushPull, 0);
+  // Antenna switch powered, onboard antenna selected.
+  GPIO_PinModeSet(LAMP_RFSW_SEL_PORT, LAMP_RFSW_SEL_PIN, gpioModePushPull, 0);
+  GPIO_PinModeSet(LAMP_RFSW_PWR_PORT, LAMP_RFSW_PWR_PIN, gpioModePushPull, 1);
+  pwm_init();
+  vbat_init();
+}

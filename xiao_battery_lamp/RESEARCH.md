@@ -12,6 +12,8 @@ The Aqara H2 log referred to below is `../../RESEARCH.md` (`/home/serg/build/aqa
 - The unmarked chip is replaced by a Seeed XIAO MG24 Sense (Silicon Labs EFR32MG24B220, the same chip family as the Aqara H2 plates), mounted in the lamp head and driving the two existing transistors directly.
 - Firmware will be a Zigbee **sleepy end device** built as a third project in this repository beside `h2_dimmer` and `h2_switch`, on the same SDK and tooling. A cleaner split into a shared core is planned for later.
 - **2026-12-22:** flashing and debugging through the XIAO's onboard USB probe work with the H2 project's OpenOCD setup. A verified factory dump is saved and has been written back twice.
+- **2026-12-22:** first Zigbee firmware (`0x00000001`): the lamp joined the bench ZHA network as a sleepy end device, Home Assistant created a colour-temperature light for it with no quirk, and on/off, brightness and colour temperature commands from Home Assistant reached it and were reported back. OTA, real sleep, battery reporting and a recovery path are not done yet.
+- **2026-12-22:** the H2 bootloader built for this chip and a bring-up application (no radio) run on the board: console output and a fade sequence on the two gate pins, which the user saw on the LEDs.
 
 How sure each part is:
 
@@ -21,10 +23,10 @@ How sure each part is:
 | The 8-pin chip was a one-time-programmable microcontroller | Inferred from the blank package and the circuit. Not identified. |
 | `R2`/`R3` are empty gate pull-down positions; the old chip drove the gates directly | Read from a backlit photo; the user traced the `R2` ground pad to `L-` by eye. Not measured with a meter as far as I know. |
 | Base board has no low-voltage cutoff | Inferred from the parts visible in photos. The charger chip marking was not read. |
-| XIAO pin functions | Seeed's wiki (fetched 2026-12-22) and the board's silkscreen. |
+| XIAO pin functions | Seeed's wiki (fetched 2026-12-22), the board's silkscreen, and the board definition in Silicon Labs' Arduino core (read 2026-12-22). Where they disagree the Arduino core is used. |
 | Chip is EFR32MG24B220, 1536 KiB flash, 256 KiB RAM, debug unlocked | Read from the chip over the debug port. |
 | Probe, dump, flash and serial console work | Tested on the first XIAO. |
-| Wiring as soldered | Reported by the user; I have not seen it. Which of `D2`/`D3` drives which colour is not recorded yet. |
+| Wiring as soldered | Reported by the user; I have not seen it. `D2` drives white (seen by the user), so `D3` drives amber. |
 
 ## The lamp
 
@@ -65,22 +67,35 @@ Pins that matter (from Seeed's wiki; underside silkscreen confirms the pad posit
 
 | Function | Pin | Note |
 |---|---|---|
-| PWM channel 1 | `D2` = PC02 | to one transistor gate |
-| PWM channel 2 | `D3` = PC03 | to the other gate |
+| PWM channel 1 | `D2` = PC02 | **white** LEDs (user watched a `D2`-only build, 2026-12-22) |
+| PWM channel 2 | `D3` = PC03 | amber LEDs (by elimination, not watched separately) |
 | Recovery | `D1` = PC01 | Seeed's sketches hold in a loop if this is low at reset; keep it free |
-| Serial to the USB bridge | `D11` = PA09, `D12` = PA08 | the wiki names both "SAMD11_TX/RX"; which is which is not settled. The factory sketch prints on this port at 115200 |
+| Serial to the USB bridge | PA08 = MCU transmit (`D12`), PA09 = MCU receive (`D11`), USART0, 115200, no flow control | from the Arduino core; **transmit tested** with the bring-up firmware |
 | Second serial | `D6` = PC06 TX, `D7` = PC07 RX | |
-| Battery voltage | PD04 analogue input, PD03 enable | wiki example implies a 2:1 divider |
-| Antenna switch | PB04 select, PB05 switch power | which level selects the onboard antenna is not documented on the wiki |
-| Motion sensor power | PB01 | from a comment in a wiki sketch |
-| Microphone power | PB00 | from a comment in a wiki sketch |
-| External flash | chip select PA06, clock PA03, MOSI PA05, MISO PA04 | shares pins with `D8`–`D10` |
-| User LED | PA07 | |
+| Battery voltage | PD04 analogue input, PD03 enable (high = on) | schematic: a load switch feeds a 10 kΩ / 10 kΩ divider, so half the cell voltage and no drain when off. **Tested:** reads 4032 mV |
+| Antenna switch | PB04 select, PB05 switch power | schematic: select low = onboard ceramic antenna, high = U.FL; the switch chip is powered from PB05, so that pin must be high for the radio to reach either antenna |
+| Motion sensor | power PD05 (the sensor and its pull-ups run straight off this pin), I2C data PB02, clock PB03, address 0x6A | schematic and Arduino core; **tested**. **Its two interrupt outputs are not connected** |
+| Microphone | PC08 supply enable (pulled low on the board), PC09 signal | schematic |
+| External flash | chip select PA06 (pull-up), clock PA00, data in PB00, data out PB01 | schematic v1.1 and Arduino core (the wiki sketch names other pins). 4 MB P25Q32SH; **tested**: ID `85 60 16`, and silent after the deep power-down command |
+| User LED | PA07, lit when low (yellow, 1.5 kΩ from 3.3 V) | held off by the firmware |
 | Battery pads | underside, under `BAT`: `−` on the left, `+` on the right with the USB port at the top | |
 
-Not known yet: the motion sensor's bus pins and whether its interrupt line reaches an MCU pin (needs the schematic), the charge current of the onboard charger, and what the wiki's "1.95 µA" low-power figure requires.
+Board settings taken from the Arduino core's Zigbee configuration for this board (`variants/xiao_mg24/zigbee/config`):
 
-Schematic: <https://files.seeedstudio.com/wiki/XIAO_MG24/Getting_Start/XIAO_MGM240S_KICAD_Prj.pdf> (not read yet). Sensor page: <https://wiki.seeedstudio.com/xiao_mg24_sense_built_in_sensor/> (not read yet).
+- DC-DC converter enabled (not bypassed), peak current setting 9.
+- 39 MHz crystal, tuning value 95. 32.768 kHz crystal fitted, tuning value 44.
+- Radio amplifier: highest 2.4 GHz mode, 10 dBm, 3.3 V supply.
+- That Arduino Zigbee build links the router stack library only, which fits the forum report that sleepy devices cannot be built with it.
+
+From the schematic (v1.1, read 2026-12-22, <https://files.seeedstudio.com/wiki/XIAO_MG24/Getting_Start/XIAO_MGM240S_KICAD_Prj.pdf>):
+
+- **Power:** the MCU's own DC-DC converter is not wired (its switch pin is unconnected). An external buck converter (TPS628438) makes 3.3 V from the cell or from USB. The firmware therefore turns the internal converter off (`SL_DEVICE_INIT_DCDC_ENABLE 0`); the Arduino core leaves it enabled. The board runs with it off (tested).
+- **Charger:** SGM40567, 4.2 V, charge current set to 200 mA. The red charge LED hangs off the charger and USB power only.
+- **USB bridge:** the SAMD11 has its own regulator from USB power, so it is off on battery.
+- **Motion sensor interrupts are not connected.** The sensor cannot wake the MCU. Slap detection has to work by polling: the sensor detects the tap by itself and latches a flag, and the MCU reads that flag over I2C a few times a second. That costs the sensor's running current plus a short MCU wake-up per poll, where an interrupt would have cost almost nothing. The capacitive plate with a TTP223 on `D0` remains the low-power alternative.
+- **Microphone:** its regulator has an enable pin that the board pulls low, so it is off unless switched on.
+
+Not known yet: the sensor's current in the tap-detection setting used, the cost of the polling, and what the wiki's "1.95 µA" low-power figure requires. Sensor page: <https://wiki.seeedstudio.com/xiao_mg24_sense_built_in_sensor/> (not read).
 
 ## Wiring plan (soldered by the user on 2026-12-22)
 
@@ -147,11 +162,70 @@ Not tested:
 - Flashing with the lamp's cell connected and the base switch on.
 - The second XIAO.
 
+## Bring-up firmware (2026-12-22)
+
+Project `xiao_battery_lamp/` in this repository: `xiao_battery_lamp.slcp`, `main.c`, `app.c`, `config/`, `build.sh`.
+
+- **Build:** `./build.sh gen app` once, then `./build.sh app`. `./build.sh gen bootloader` generates the shared `../bootloader` project a second time for the B220 chip into `xiao_battery_lamp/bootloader/` (ignored by git) and builds it; its configuration files came out identical to the H2 ones. The tools are the same slt installation the H2 `build.sh` uses.
+- **What it contains:** no radio. Device start-up, clocks, serial console, the bootloader interface (so the application sits at `0x08006000`), a 1 kHz PWM on TIMER0 routed to PC02 (`D2`) and PC03 (`D3`).
+- **What it does:** drives both gate pins low first, then repeats: `D2` up 2 s, down 2 s, pause 2 s, `D3` up, down, pause. The first build capped brightness at 30 % of full duty; after the user saw both channels fade and remarked that they did not reach full brightness, the cap was raised to 100 % (`MAX_PERCENT` in `app.c`). The user LED toggles at each stage.
+- **Tested:** bootloader 17 KiB plus application 19 KiB flashed and verified; the board starts; the console prints the banner with a 39 MHz timer clock (so the crystal runs) and the stage names at the expected 2 s pace (so the 32 kHz crystal and sleep timer run).
+- **Seen by the user:** both channels fade (30 % build); `D2` alone is white and looked dimmer than the glow with floating pins (100 % fade, one channel, which touches full duty only for an instant); both channels held at full duty are "much brighter". So the dim impression came from one channel and the fade shape, not from the gate drive. **Not yet recorded:** whether the LEDs are fully off when driven low, and how full brightness compares with the stock lamp.
+- Test switches in `app.c`: `TEST_CHANNELS` (1 = white, 2 = amber, 3 = both) and `TEST_STEADY` (hold at full, or fade in turn). The build on the board now is both channels, steady.
+- The factory Arduino bootloader and sketch are gone from the board; `tools/flash.sh --full <project>/dumps/lamp_xiao1_factory/flash_a.bin` puts them back.
+
+## Bring-up 2: the rest of the board (2026-12-22)
+
+Same project, `app.c` rewritten; the pin map is now in `lamp_board.h`.
+
+- **Battery:** read through the switched divider with the internal 1.21 V reference: 4032 to 4035 mV on the console. Whether that is the cell or the charger output is not known (the XIAO was on USB).
+- **Motion sensor:** answers with ID `0x6A`; resting acceleration reads about 110, −690, −665 mg, which is 1 g in total. Tap detection is set up inside the sensor (416 Hz, ±2 g, threshold 500 mg, single tap, latched flag) and the firmware reads the flag every 50 ms. **A tap toggles the light** (both channels at 40 %, 0.3 s fade). Tried by the user with the lamp open: it works but not reliably. Tuning is postponed until the lamp is assembled (the XIAO is loose on its wires now) and will be done over Zigbee, so the tap settings have to be adjustable remotely and firmware updates have to work over the air before the lamp is closed.
+- **External flash:** put into deep power-down at start; confirmed by the ID read going silent.
+- **Antenna switch:** powered, onboard antenna selected. No radio yet, so nothing to observe.
+- **User LED and microphone supply:** held off.
+- Nothing sleeps yet; this build keeps the processor running.
+
+## First Zigbee firmware (2026-12-22, version `0x00000001`)
+
+**Sources:** `app.c` (Zigbee application), `lamp_hw.c`/`lamp_hw.h` (LED channels, battery, motion sensor, flash, antenna switch), `lamp_board.h` (pins), `xiao_battery_lamp.slcp`, `config/`.
+
+**How it is put together**
+
+- End-device stack library (`zigbee_pro_leaf_stack`) with `zigbee_end_device_support`, device type sleepy end device, polling every 1 s (settings taken from the H2 branch `experiment/sleepy-v3`).
+- One endpoint, 1: Home Automation profile, device type colour temperature light (`0x010C`). Servers: Basic, Identify, Groups, Scenes, On/Off, Level Control, Colour Control. Client: OTA.
+- The cluster configuration `config/zcl/zcl_config.zap` was derived by script from the SDK's `zigbee_z3_light` sample: its extended-colour-light endpoint kept, touchlink and Green Power removed, Colour Control cut down to colour temperature (capabilities `0x0010`, 153 to 555 mireds, default 370), hue/saturation/xy attributes and commands switched off, and the plugin's XY and HSV options set to 0.
+- Basic cluster: manufacturer `h2-zigbee`, model `xiao_battery_lamp`, power source battery.
+- OTA: client and storage as in the H2 firmware (slot 0 of the shared bootloader). Manufacturer `0x115F` as for the H2 images, image type `0x4C50`. The build makes `xiao_battery_lamp.gbl` and `.ota` with the shared `common/create_ota.cmake`, which is why the version define in `app.c` is called `H2_FIRMWARE_VERSION`.
+- Light output (`apply_light` in `app.c`): brightness is the square of the Zigbee level; colour temperature maps to the two channels with both full in the middle of the range and one fading out towards each end (153 = white only, 555 = amber only).
+- While any LED is lit the firmware holds the processor in the lighter sleep mode so the PWM timer keeps running; when the light is off the timer is stopped and the gate pins are plain low outputs.
+- Tap: the sensor's flag is read every 50 ms and toggles On/Off through the On/Off plugin, so the change is reported like any other.
+- Joining: network steering 1 s after start if not on a network, retried every 10 s.
+- Console on the USB serial port with the SDK command line (`info`, `network leave`, `zcl ...`).
+
+**Tested on the bench** (bench Home Assistant 2026.11.2 with ZHA, dongle on EmberZNet 8.0.3.0, channel 15):
+
+- Joined when the network was opened; trust-centre link key updated; node type sleepy end device.
+- ZHA: `h2-zigbee` / `xiao_battery_lamp`, EndDevice, no quirk, link quality 255 and −38 dBm with the lamp open on the desk next to the dongle.
+- Entities created by ZHA: `light.h2_zigbee_xiao_battery_lamp` (colour temperature only, 1801 to 6535 K), on/off transition time, on level, power-on level, start-up colour temperature, power-on behaviour, identify, firmware update.
+- `light.turn_on` with brightness and colour temperature (3000, 6500, 1800, 3300 K) and `turn_off` arrived as Level, Colour and On/Off commands, and Home Assistant showed the reported state (254, 3300 K). What the lamp looked like was not reported yet.
+- Network steering prints "Beacons heard: 0" until a network is open for joining; it only counts joinable beacons, so that is not a radio fault.
+
+**Not done yet**
+
+- The processor does not really sleep: the console keeps it awake (`SL_IOSTREAM_USART_VCOM_RESTRICT_ENERGY_MODE_TO_ALLOW_RECEPTION 1`), and the 50 ms tap poll would wake it anyway. No current measured.
+- OTA not tried. Battery voltage is only printed, not reported (no Power Configuration cluster yet).
+- No way to leave a network or recover a bad firmware without USB; the watchdog is at the SDK default.
+- While not on a network the lamp scans every 10 s for ever.
+- Tap settings are compile-time constants.
+- Groups and Scenes servers are present, but a sleepy device does not receive group-addressed commands.
+
+**Bench state left behind:** the bench Home Assistant container is running (it was stopped before), and the lamp is a device on the bench network.
+
 ## Next steps
 
-1. Create the `xiao_battery_lamp` project here (project file, pin setup, build script entry) and decide what it takes from `common/`.
-2. Build the H2 bootloader for the B220 part and a minimal bring-up application: both gates low at start, fade each channel, print on the console. Record which pin is amber and which is white.
-3. Read the XIAO schematic for the motion sensor wiring, the antenna switch levels and the charger.
+1. OTA through the bench ZHA; battery reporting (Power Configuration cluster); real sleep with the console off and a current measurement; a recovery path that does not need USB (leave/rejoin gesture, safe mode, watchdog).
+2. Tap settings as writable attributes; tune them with the lamp assembled. Decide between polled slap detection and the capacitive plate once the cost of polling is measured.
+3. Decide what the lamp takes from `common/` (safe mode, OTA image creation, rules).
 4. Add Zigbee (end-device library, colour-temperature light, OTA), join the bench ZHA network, test control and OTA while sleepy.
 5. Sleep, slap control, battery reporting and cutoff; measure standby current.
 6. One lamp onto the home network, with the user's go-ahead.

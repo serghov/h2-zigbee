@@ -3,8 +3,8 @@
 Zigbee firmware for a battery desk lamp converted to a Seeed XIAO MG24 Sense (EFR32MG24B220).
 Hardware notes and the project log are in `RESEARCH.md`; photos in `pics/`.
 
-No firmware sources yet. So far this folder holds the log, the photos and the flashing and
-debug tools.
+Zigbee colour-temperature light, sleepy end device; a tap toggles it. Joins any network that is open for joining.
+Build with `./build.sh gen bootloader app` (first time) or `./build.sh app`, flash with `tools/flash.sh bootloader/cmake_gcc/build/base/bootloader.bin cmake_gcc/build/base/xiao_battery_lamp.bin`.
 
 ## Tools
 

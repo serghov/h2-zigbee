@@ -18,3 +18,6 @@ swd_flasher/firmware/*.bin
 swd_flasher/backups/
 custom_components/h2_rules/frontend/clang.wasm*
 __pycache__/
+
+# Lamp: the bootloader is generated from ../bootloader for the lamp's chip (build.sh gen bootloader)
+xiao_battery_lamp/bootloader/
