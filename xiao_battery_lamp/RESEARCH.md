@@ -495,6 +495,22 @@ A test of the mechanism only. The user's caveat, which stands: tap position, the
   - Not explained. First suspect: the detector's timing windows. At 52 Hz the shock window is 77 ms and a knock that keeps the signal over the threshold longer is rejected; the head and the loose board ring. A tap is also only one or two samples wide at 52 Hz, so a recording at 416 Hz is needed to see its shape. This is what the offline simulator is for.
 - **For the next recordings:** one recording per kind of knock (or clear pauses), named after what was done, and at 416 Hz when the shape matters.
 
+## Head taps against table taps, with a clean boundary (2026-12-22, bench, version `0x0000000B`)
+
+Same caveat as above: bench set-up, not the closed lamp. Two 30 s recordings at 52 Hz, each cued by a colour change of the light (warm: 10 taps on the head; cold: 10 taps on the table). Files in `recordings/`; `tools/knocks.py` lists the knocks in a recording.
+
+| | Head | Table |
+|---|---|---|
+| Knocks found (about 0.9 s apart) | 10, from 1.2 s to 9.6 s | 10, from 1.5 s to 9.0 s |
+| Largest jump between two samples | 0.8 to 3.0 g, median about 1.6 g | 0.9 to 2.9 g, median about 1.4 g |
+| Time the signal stays over 0.5 g around the knock | about 170 to 270 ms (one of 57 ms) | about 40 to 100 ms (one of 173 ms) |
+| Detected by the sensor (threshold 0.5 g) | 6 of 10 | 5 of 10 |
+
+- **In this set-up a tap on the table is as strong at the sensor as a tap on the head**, so size alone would not tell them apart here. The lamp lay open on the table with the board loose, which is about the worst case for this.
+- **What differs is how long the disturbance lasts**: the head rings for about a fifth of a second, a table knock is over in well under a tenth.
+- **The detector caught about half of each**, again unrelated to size (it missed head taps of 1.8 and 2.6 g and table taps of 2.3 g). Still unexplained; the simulator and a recording at 416 Hz are the next steps for that.
+- The head recording also has a 1.7 g disturbance at 19.4 s, ten seconds after the last tap, not detected; probably the lamp being handled.
+
 ## Next steps
 
 1. Record taps and bumps on the assembled lamp, write the offline simulator of the tap detector and validate it against the marks, expose the remaining sensor parameters (timing windows, axis mask).
