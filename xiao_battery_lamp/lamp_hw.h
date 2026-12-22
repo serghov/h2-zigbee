@@ -16,7 +16,10 @@ void lamp_hw_set_leds(uint32_t white, uint32_t amber);
 uint32_t lamp_hw_battery_mv(void);
 
 // Motion sensor. Start returns false if the sensor does not answer.
-bool lamp_hw_tap_start(uint8_t threshold);       // threshold in 62.5 mg steps
+// rate: how fast the sensor samples, which sets its current and how well it catches taps:
+//   0 = 416 Hz high-performance (about 150 uA by the datasheet), 1 = 208 Hz, 2 = 104 Hz,
+//   3 = 52 Hz low-power (a few tens of uA).
+bool lamp_hw_tap_start(uint8_t threshold, uint8_t rate);   // threshold in 62.5 mg steps
 bool lamp_hw_tap_poll(uint8_t *source);          // true if a tap happened since the last call; on false,
                                                  // *source is 0xFF if the sensor did not answer, else 0
 bool lamp_hw_tap_configured(void);               // false if the sensor lost its set-up or does not answer

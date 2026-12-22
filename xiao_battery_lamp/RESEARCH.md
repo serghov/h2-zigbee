@@ -346,6 +346,30 @@ The reviewer found no behaviour change for `h2_dimmer` and `h2_switch` from the 
 
 **Measuring plan (user, multimeter):** in series on `L+` between base and head for what the firmware controls; once at the cell for the base board's own draw. XIAO's USB unplugged. Start on the mA range; for µA, bridge the meter with a jumper while the lamp starts and joins, then remove it; keep the light off on the µA range.
 
+## Current, second set of readings, and run-time tuning (2026-12-22, version `0x00000008`)
+
+**Readings (user, multimeter in series, battery build `0x00000007`, lamp on the bench network, taps working):**
+
+| State | Reading | Range |
+|---|---|---|
+| Just after switching on | about 8 mA, then falling | 20 mA |
+| Idle, light off | **0.4 to 0.6 mA** | 20 mA |
+| One tap with the demo program ("16 % warm", the night preset: level 40, amber only) | about 6 mA | 20 mA |
+| LEDs on at 100 % | about 128 mA | 200 mA |
+| Idle on the 200 mA range | 0.03 mA | too coarse: superseded by the 20 mA reading |
+| Idle on the 2 mA range | over-range, unreadable | probably the meter's resistance on that range resetting the lamp at its 8 mA start-up current; not confirmed |
+
+So idle is about half a milliamp, roughly 100 days of standby on 1200 mAh, in line with the estimate (motion sensor at 416 Hz, tap flag read 20 times a second, one poll a second). The night preset would run for over a week; full brightness about 9 hours. An hour a day at full brightness uses about ten times a day's standby, so standby is worth a few cheap steps, not a redesign. Where the meter sat (head wire or cell) is still not recorded.
+
+**Version `0x00000008`: the cheap steps made adjustable at run time**, so settings can be tried with the meter attached:
+
+- `lamp_hw_tap_start()` takes a sensor rate: 0 = 416 Hz high-performance (default), 1 = 208 Hz, 2 = 104 Hz, 3 = 52 Hz low-power, each with matching tap timing windows.
+- New lamp functions for rule programs (`rules/lib/lamp.h`): `lamp_tap_rate()` and `lamp_tap_check_ms()` (20 to 1000 ms; the sensor latches a tap, so this is only reaction time). `lamp_poll_ms()` existed. All go back to the defaults when the program stops.
+- `rules/examples/lamp_demo.c` has three more public variables: 6 tap sensor rate, 7 tap check interval, 8 idle poll (1008 bytes).
+- `zha/h2_zigbee.py` now defines all 16 rule variables (it had 8); writing variable 8 failed in ZHA until then. This also changes the quirk for the H2 devices (more attributes defined, nothing else); the home server's copy is not touched.
+- **Tested on USB:** bench build flashed, program uploaded (5.9 s), variables 6, 7 and 8 written and read back (2, 150, 2000) and returned to defaults, no faults; then the battery build flashed, program still running.
+- **Not tested:** whether taps still register at the lower sensor rates, and what any of the settings does to the current. An over-the-air update to this version was started by mistake while the lamp was switched off and stopped by the user before the install call; nothing was sent.
+
 ## Next steps
 
 1. Measure the battery build's current (light off, joined and idle), then tune: tap check interval, sensor rate, idle poll, debug access in sleep, the status tick. Battery reporting over Zigbee (Power Configuration cluster).

@@ -122,8 +122,19 @@ static bool imu_read(uint8_t reg, uint8_t *data, uint16_t len)
   return imu_xfer(I2C_FLAG_WRITE_READ, &reg, 1, data, len);
 }
 
-bool lamp_hw_tap_start(uint8_t threshold)
+// Per rate: CTRL1_XL (output data rate, +-2 g), CTRL6_C (bit 4 = high-performance mode off),
+// INT_DUR2 (quiet and shock windows, which count in samples: about 38 ms shock at every
+// rate except 52 Hz, where the shortest is 77 ms).
+static const uint8_t TAP_RATES[4][3] = {
+  { 0x60, 0x00, 0x06 },   // 416 Hz, high-performance
+  { 0x50, 0x10, 0x05 },   // 208 Hz, normal
+  { 0x40, 0x10, 0x00 },   // 104 Hz, normal
+  { 0x30, 0x10, 0x00 },   // 52 Hz, low-power
+};
+
+bool lamp_hw_tap_start(uint8_t threshold, uint8_t rate)
 {
+  if (rate > 3) rate = 0;
   // The sensor and its I2C pull-ups are powered from this pin.
   GPIO_PinModeSet(LAMP_IMU_PWR_PORT, LAMP_IMU_PWR_PIN, gpioModePushPull, 1);
   GPIO_PinModeSet(LAMP_IMU_SDA_PORT, LAMP_IMU_SDA_PIN, gpioModeWiredAnd, 1);
@@ -141,10 +152,11 @@ bool lamp_hw_tap_start(uint8_t threshold)
     return false;
   }
   // Tap detection inside the sensor, flag latched until read (ST application note AN5130).
-  return imu_write(0x10, 0x60)                                // CTRL1_XL: 416 Hz, +-2 g
+  return imu_write(0x15, TAP_RATES[rate][1])                  // CTRL6_C
+         && imu_write(0x10, TAP_RATES[rate][0])               // CTRL1_XL
          && imu_write(0x58, 0x8F)                             // TAP_CFG: functions on, tap on X/Y/Z, latched
          && imu_write(0x59, threshold & 0x1F)                 // TAP_THS_6D
-         && imu_write(0x5A, 0x06)                             // INT_DUR2: quiet and shock windows
+         && imu_write(0x5A, TAP_RATES[rate][2])               // INT_DUR2
          && imu_write(0x5B, 0x00);                            // WAKE_UP_THS: single taps only
 }
 
