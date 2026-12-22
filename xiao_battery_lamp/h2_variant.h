@@ -1,0 +1,16 @@
+// What the shared code in ../common needs to know about this device (the battery lamp).
+#ifndef H2_VARIANT_H
+#define H2_VARIANT_H
+
+#define H2_SWITCH_GANG_COUNT   1      // the light is "relay 0" for rule programs
+#define H2_HAS_RELAY           0
+#define H2_HAS_DIMMER          0
+#define H2_HAS_WALL_MODULE     0
+#define H2_HAS_LED_ENDPOINTS   0
+#define H2_HAS_RULES           1
+
+// The start-up event of a rule program comes this long after start (500 ms on the switches).
+// Short here, because the lamp waits for it before it decides whether to light up.
+#define BOOT_EVENT_DELAY_MS    50
+
+#endif // H2_VARIANT_H

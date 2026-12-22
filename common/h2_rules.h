@@ -54,6 +54,9 @@
 #define H2_RULES_EV_FOUND        16     // a device reported (or answered a read) for the first time
 #define H2_RULES_EV_RELAY        17     // (switch variants) a relay was switched by something other than the program
                                         // (hub, binding, built-in button behaviour); value = relay
+#define H2_RULES_EV_POWER        18     // (lamp) the device was switched on at its supply; value = 1 if
+                                        // the light was on when it lost power. A program that handles it
+                                        // decides the light itself; otherwise the Zigbee start-up settings apply
 #define H2_RULES_EV_LOST         15     // that device was dropped (silent for an hour, or it came
                                         // back under a new address): forget what it reported
 
@@ -172,5 +175,8 @@ void h2_rules_host_max_clicks(uint8_t button, uint8_t clicks, bool wait);
 void h2_rules_host_press_times(uint16_t hold_ms, uint16_t double_ms);
 // Endpoint that rule-generated Zigbee commands are sent from.
 uint8_t h2_rules_host_source_endpoint(void);
+// Optional: functions only this kind of device has (helper device() in rules/h2_rules.h).
+// Return false for an unknown function or bad arguments; the program then gets -1.
+bool h2_rules_host_device(uint32_t function, int32_t a, int32_t b, int32_t c, int32_t *result);
 
 #endif // H2_RULES_H_FW

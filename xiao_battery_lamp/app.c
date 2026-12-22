@@ -1,42 +1,158 @@
 // Battery desk lamp on a XIAO MG24 Sense: Zigbee colour-temperature light, sleepy end device.
-// One endpoint with On/Off, Level Control and Colour Control (colour temperature only);
-// a tap on the lamp toggles it. See RESEARCH.md.
+// One endpoint with On/Off, Level Control and Colour Control (colour temperature only).
+// A tap on the lamp toggles it unless a rule program (../common/h2_rules.h) takes the tap over.
+// See RESEARCH.md.
 #include "app/framework/include/af.h"
 #include "network-steering.h"
 #include "slot-manager.h"
 #include "lamp_hw.h"
+#include "h2_safe.h"
+#include "h2_rules.h"
+#include "h2_rules_zcl.h"
+#include "h2_variant.h"
+#include "sl_sleeptimer.h"
+#include "nvm3_default.h"
 
 // The OTA build step reads this line (common/create_ota.cmake), hence the shared name.
-#define H2_FIRMWARE_VERSION  0x00000001  // increment for each OTA release
+#define H2_FIRMWARE_VERSION  0x00000005  // increment for each OTA release
 #define LAMP_MANUFACTURER_ID 0x115F      // same as the H2 images, so the same OTA setup serves both
 #define LAMP_IMAGE_TYPE_ID   0x4C50
 
 #define LAMP_ENDPOINT        1
+#define RULES_CLUSTER_ID     0xFCC0
 #define MIREDS_COOL          153         // white LEDs only
 #define MIREDS_WARM          555         // amber LEDs only
 #define TAP_THRESHOLD        8           // 62.5 mg steps
 #define TAP_POLL_MS          50
 #define STATUS_PERIOD_MS     60000
 #define JOIN_RETRY_MS        10000
+#define JOIN_WINDOW_MS       180000      // off a network: look for one this long after power-up or leaving
+#define CYCLES_FOR_RESET     5           // this many short power-ups in a row erase everything
+#define CYCLE_SHORT_MS       5000        // a power-up that lasts this long is not "short"
+#define STATE_SAVE_DELAY_MS  2000
+#define FADE_TICK_MS         10
+#define FADE_STEP            40          // per tick, of 1000: full scale in 250 ms
+#define NVM3_KEY_LAMP_CYCLES 0x0300      // H2 code uses 0x0100..0x02FF
+#define NVM3_KEY_LAMP_STATE  0x0301
+#define LONG_POLL_MS         1000        // asking the parent for messages while idle
+#define SHORT_POLL_MS        250         // ... and while a download or an exchange is in progress
+#define FAST_POLL_AFTER_MS   3000        // stay on the short interval this long after a message
 
-extern sl_zigbee_af_status_t sl_zigbee_af_on_off_cluster_set_value_cb(uint8_t endpoint, uint8_t command, bool initiatedByLevelChange);
 
-static sl_zigbee_af_event_t tap_event, status_event, join_event;
+static sl_zigbee_af_event_t tap_event, status_event, join_event, fast_poll_event;
+static sl_zigbee_af_event_t startup_event, cycles_event, state_save_event, pattern_event, reset_event, fade_event;
+static bool output_ready;          // false until the start-up behaviour is settled: LEDs stay dark
+static bool power_up;              // this start followed a power-up (not an update, crash or reset)
+static uint32_t join_deadline;     // sleeptimer ms after which an unjoined lamp stops searching
+
+// The light as it last was, kept across power loss: the Zigbee plugins overwrite the on/off
+// and level attributes with their start-up settings at every start, power-up or not.
+typedef struct { uint8_t on; uint8_t level; uint16_t mireds; } lamp_state_t;
+static lamp_state_t saved_state;
+static bool saved_state_valid;
+
+static uint32_t now_ms(void)
+{
+  return (uint32_t)sl_sleeptimer_tick_to_ms(sl_sleeptimer_get_tick_count());
+}
 static bool tap_ready;
+static bool fast_polling;
+static bool local_change;          // an on/off change in progress was made here, not from outside
+static bool last_on;
 
 // ---------------------------------------------------------------- light output
-// Zigbee state -> the two LED channels. Level is made quadratic so the low end is usable.
-// Colour: both channels full in the middle of the range, one fading out towards each end.
-static void apply_light(void)
+static bool light_is_on(void)
 {
   bool on = false;
-  uint8_t level = 0;
-  uint16_t mireds = (MIREDS_COOL + MIREDS_WARM) / 2;
   sl_zigbee_af_read_server_attribute(LAMP_ENDPOINT, ZCL_ON_OFF_CLUSTER_ID, ZCL_ON_OFF_ATTRIBUTE_ID, (uint8_t *)&on, sizeof(on));
+  return on;
+}
+static uint8_t light_level(void)
+{
+  uint8_t level = 0;
   sl_zigbee_af_read_server_attribute(LAMP_ENDPOINT, ZCL_LEVEL_CONTROL_CLUSTER_ID, ZCL_CURRENT_LEVEL_ATTRIBUTE_ID, &level, sizeof(level));
+  return level;
+}
+static uint16_t light_mireds(void)
+{
+  uint16_t mireds = (MIREDS_COOL + MIREDS_WARM) / 2;
   sl_zigbee_af_read_server_attribute(LAMP_ENDPOINT, ZCL_COLOR_CONTROL_CLUSTER_ID, ZCL_COLOR_CONTROL_COLOR_TEMPERATURE_ATTRIBUTE_ID, (uint8_t *)&mireds, sizeof(mireds));
-  if (!on || level == 0) {
+  return mireds;
+}
+
+// Zigbee state -> the two LED channels. Level is made quadratic so the low end is usable.
+// Colour: both channels full in the middle of the range, one fading out towards each end.
+// ---- output with a short fade: the LEDs move towards the target instead of jumping ----------
+static uint32_t out_white, out_amber, target_white, target_amber;
+
+static uint32_t approach(uint32_t from, uint32_t to)
+{
+  if (from < to) return (to - from <= FADE_STEP) ? to : from + FADE_STEP;
+  return (from - to <= FADE_STEP) ? to : from - FADE_STEP;
+}
+static void fade_event_handler(sl_zigbee_af_event_t *event)
+{
+  sl_zigbee_af_event_set_inactive(event);
+  out_white = approach(out_white, target_white);
+  out_amber = approach(out_amber, target_amber);
+  lamp_hw_set_leds(out_white, out_amber);
+  if (out_white != target_white || out_amber != target_amber) {
+    sl_zigbee_af_event_set_delay_ms(event, FADE_TICK_MS);
+  }
+}
+static void output_set(uint32_t white, uint32_t amber)
+{
+  target_white = white;
+  target_amber = amber;
+  if (!sl_zigbee_af_event_is_scheduled(&fade_event)) {
+    sl_zigbee_af_event_set_active(&fade_event);
+  }
+}
+
+// ---- blink patterns: leaving a network / erased, and joined a new network -----------------
+typedef struct { uint16_t white, amber, ms; } pattern_step_t;
+static const pattern_step_t PATTERN_ERASED[] = {     // three quick amber blinks
+  { 0, 400, 150 }, { 0, 0, 150 }, { 0, 400, 150 }, { 0, 0, 150 }, { 0, 400, 150 }, { 0, 0, 300 },
+};
+static const pattern_step_t PATTERN_JOINED[] = {     // two slow white pulses
+  { 0, 0, 200 }, { 300, 0, 400 }, { 0, 0, 300 }, { 300, 0, 400 }, { 0, 0, 300 },
+};
+static const pattern_step_t *pattern;
+static uint8_t pattern_len, pattern_pos;
+static void apply_light(void);
+
+static void pattern_event_handler(sl_zigbee_af_event_t *event)
+{
+  sl_zigbee_af_event_set_inactive(event);
+  if (pattern == NULL || pattern_pos >= pattern_len) {
+    pattern = NULL;
     lamp_hw_set_leds(0, 0);
+    out_white = out_amber = 0;
+    apply_light();                   // back to what the light should show
+    return;
+  }
+  lamp_hw_set_leds(pattern[pattern_pos].white, pattern[pattern_pos].amber);
+  sl_zigbee_af_event_set_delay_ms(event, pattern[pattern_pos].ms);
+  pattern_pos++;
+}
+static uint32_t pattern_play(const pattern_step_t *steps, uint8_t count)
+{
+  uint32_t total = 0;
+  for (uint8_t i = 0; i < count; i++) total += steps[i].ms;
+  pattern = steps; pattern_len = count; pattern_pos = 0;
+  sl_zigbee_af_event_set_active(&pattern_event);
+  return total;
+}
+
+static void apply_light(void)
+{
+  if (!output_ready || pattern != NULL) {
+    return;
+  }
+  uint8_t level = light_level();
+  uint16_t mireds = light_mireds();
+  if (!light_is_on() || level == 0) {
+    output_set(0, 0);
     return;
   }
   if (mireds < MIREDS_COOL) mireds = MIREDS_COOL;
@@ -49,25 +165,93 @@ static void apply_light(void)
   white = white * bright / 1000u;
   amber = amber * bright / 1000u;
   if (white == 0 && amber == 0) white = 1;
-  lamp_hw_set_leds(white, amber);
+  output_set(white, amber);
+}
+
+// Switch the light from here (tap, rule program). The On/Off attribute is written directly: the
+// SDK's on/off helper for this goes through the Level Control plugin, which assumes an incoming
+// command is being handled and dereferences a null pointer when none has arrived since start.
+static void light_switch(uint8_t command)       // ZCL_ON/OFF/TOGGLE_COMMAND_ID
+{
+  bool on = (command == ZCL_TOGGLE_COMMAND_ID) ? !light_is_on() : (command == ZCL_ON_COMMAND_ID);
+  local_change = true;
+  sl_zigbee_af_write_server_attribute(LAMP_ENDPOINT, ZCL_ON_OFF_CLUSTER_ID, ZCL_ON_OFF_ATTRIBUTE_ID,
+                                      (uint8_t *)&on, ZCL_BOOLEAN_ATTRIBUTE_TYPE);
+  local_change = false;
 }
 
 void sl_zigbee_af_post_attribute_change_cb(uint8_t endpoint, sl_zigbee_af_cluster_id_t clusterId,
                                            sl_zigbee_af_attribute_id_t attributeId, uint8_t mask,
                                            uint16_t manufacturerCode, uint8_t type, uint8_t size, uint8_t *value)
 {
-  (void)attributeId; (void)manufacturerCode; (void)type; (void)size; (void)value;
-  if (endpoint == LAMP_ENDPOINT && mask == CLUSTER_MASK_SERVER
-      && (clusterId == ZCL_ON_OFF_CLUSTER_ID || clusterId == ZCL_LEVEL_CONTROL_CLUSTER_ID
-          || clusterId == ZCL_COLOR_CONTROL_CLUSTER_ID)) {
+  (void)manufacturerCode; (void)type; (void)size; (void)value;
+  if (endpoint != LAMP_ENDPOINT || mask != CLUSTER_MASK_SERVER) {
+    return;
+  }
+  if (clusterId == ZCL_ON_OFF_CLUSTER_ID || clusterId == ZCL_LEVEL_CONTROL_CLUSTER_ID
+      || clusterId == ZCL_COLOR_CONTROL_CLUSTER_ID) {
     apply_light();
+  }
+  if (output_ready && (clusterId == ZCL_ON_OFF_CLUSTER_ID || clusterId == ZCL_LEVEL_CONTROL_CLUSTER_ID
+                       || clusterId == ZCL_COLOR_CONTROL_CLUSTER_ID)) {
+    sl_zigbee_af_event_set_delay_ms(&state_save_event, STATE_SAVE_DELAY_MS);
+  }
+  if (clusterId == ZCL_ON_OFF_CLUSTER_ID && attributeId == ZCL_ON_OFF_ATTRIBUTE_ID) {
+    bool on = light_is_on();
+    if (on != last_on) {
+      last_on = on;
+      if (output_ready && !local_change && !h2_safe_mode_active()) {
+        (void)h2_rules_relay_changed(0);         // switched from outside: tell the rule program
+      }
+    }
   }
 }
 
 void sl_zigbee_af_on_off_cluster_server_post_init_cb(uint8_t endpoint)
 {
   (void)endpoint;
+  last_on = light_is_on();
   apply_light();
+}
+
+// ---------------------------------------------------------------- polling
+// A sleepy device only hears from the network when it asks its parent. After any message for
+// us, ask often for a few seconds: commands tend to come in groups (level, then colour), and
+// a rule program upload is hundreds of messages.
+static void fast_poll_event_handler(sl_zigbee_af_event_t *event)
+{
+  sl_zigbee_af_event_set_inactive(event);
+  if (fast_polling) {
+    sl_zigbee_af_remove_from_current_app_tasks_cb(SL_ZIGBEE_AF_FORCE_SHORT_POLL);
+    fast_polling = false;
+  }
+}
+static void fast_poll_for_a_while(void)
+{
+  if (!fast_polling) {
+    sl_zigbee_af_add_to_current_app_tasks_cb(SL_ZIGBEE_AF_FORCE_SHORT_POLL);
+    fast_polling = true;
+  }
+  sl_zigbee_af_event_set_delay_ms(&fast_poll_event, FAST_POLL_AFTER_MS);
+}
+
+// ---------------------------------------------------------------- incoming messages
+bool sl_zigbee_af_pre_message_received_cb(sl_zigbee_af_incoming_message_t *msg)
+{
+  fast_poll_for_a_while();
+  if (msg->apsFrame->clusterId == RULES_CLUSTER_ID) {
+    // Boot diagnostics and the rule program are reachable in every mode, safe mode included,
+    // so a faulty program can be erased or replaced.
+    if (h2_safe_handle_diag_read(msg->apsFrame->destinationEndpoint, msg->source, msg->message, msg->msgLen)) {
+      return true;
+    }
+    return h2_rules_zcl_message(msg->apsFrame->destinationEndpoint, msg->source, msg->message, msg->msgLen);
+  }
+  if (!h2_safe_mode_active()) {
+    // Reports and read responses from other devices, for the rule program.
+    h2_rules_incoming(msg->source, msg->apsFrame->sourceEndpoint, msg->apsFrame->clusterId, msg->message, msg->msgLen);
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------- tap control
@@ -75,26 +259,95 @@ static void tap_event_handler(sl_zigbee_af_event_t *event)
 {
   uint8_t source;
   if (lamp_hw_tap_poll(&source)) {
-    sl_zigbee_app_debug_println("tap 0x%02X -> toggle", source);
-    sl_zigbee_af_on_off_cluster_set_value_cb(LAMP_ENDPOINT, ZCL_TOGGLE_COMMAND_ID, false);
+    // For a rule program a tap is a click of button 0. Without one, or if it leaves the
+    // event alone, the lamp toggles.
+    bool handled = h2_rules_event(H2_RULES_SRC_BUTTON0, H2_RULES_EV_SINGLE, source);
+    sl_zigbee_app_debug_println("tap 0x%02X -> %s", source, handled ? "rule program" : "toggle");
+    if (!handled) {
+      light_switch(ZCL_TOGGLE_COMMAND_ID);
+    }
   }
   sl_zigbee_af_event_set_delay_ms(event, TAP_POLL_MS);
 }
 
+// ---------------------------------------------------------------- rule engine host functions
+void h2_rules_host_relay_set(uint8_t gang, uint8_t mode)
+{
+  (void)gang;
+  light_switch(mode == 0 ? ZCL_OFF_COMMAND_ID : (mode == 1 ? ZCL_ON_COMMAND_ID : ZCL_TOGGLE_COMMAND_ID));
+}
+bool h2_rules_host_relay_get(uint8_t gang)
+{
+  (void)gang;
+  return light_is_on();
+}
+void h2_rules_host_level_set(uint8_t gang, uint8_t level)
+{
+  (void)gang;
+  sl_zigbee_af_write_server_attribute(LAMP_ENDPOINT, ZCL_LEVEL_CONTROL_CLUSTER_ID, ZCL_CURRENT_LEVEL_ATTRIBUTE_ID,
+                                      &level, ZCL_INT8U_ATTRIBUTE_TYPE);
+}
+void h2_rules_host_max_clicks(uint8_t button, uint8_t clicks, bool wait) { (void)button; (void)clicks; (void)wait; }
+void h2_rules_host_press_times(uint16_t hold_ms, uint16_t double_ms) { (void)hold_ms; (void)double_ms; }
+uint8_t h2_rules_host_source_endpoint(void) { return LAMP_ENDPOINT; }
+
+// Functions of this device for rule programs (rules/lib/lamp.h).
+bool h2_rules_host_device(uint32_t function, int32_t a, int32_t b, int32_t c, int32_t *result)
+{
+  (void)b; (void)c;
+  *result = 0;
+  switch (function) {
+    case 1: {   // colour temperature, mireds
+      if (a < MIREDS_COOL || a > MIREDS_WARM) return false;
+      uint16_t mireds = (uint16_t)a;
+      sl_zigbee_af_write_server_attribute(LAMP_ENDPOINT, ZCL_COLOR_CONTROL_CLUSTER_ID, ZCL_COLOR_CONTROL_COLOR_TEMPERATURE_ATTRIBUTE_ID,
+                                          (uint8_t *)&mireds, ZCL_INT16U_ATTRIBUTE_TYPE);
+      return true;
+    }
+    case 2:     // read: 1 level, 2 mireds, 3 battery mV
+      if (a == 1) { *result = light_level(); return true; }
+      if (a == 2) { *result = light_mireds(); return true; }
+      if (a == 3) { *result = (int32_t)lamp_hw_battery_mv(); return true; }
+      return false;
+    case 3:     // tap threshold, 62.5 mg steps; 0 = default
+      if (a < 0 || a > 31 || !tap_ready) return false;
+      return lamp_hw_tap_start(a == 0 ? TAP_THRESHOLD : (uint8_t)a);
+    case 4:     // idle poll interval, ms; 0 = default
+      if (a != 0 && (a < 250 || a > 10000)) return false;
+      sl_zigbee_af_set_long_poll_interval_ms_cb(a == 0 ? LONG_POLL_MS : (uint32_t)a);
+      return true;
+    default:
+      return false;
+  }
+}
+
 // ---------------------------------------------------------------- network
+// Off a network the lamp looks for an open one for JOIN_WINDOW_MS after power-up (or after
+// leaving), silently, then stops: it stays usable as a plain lamp and does not drain the cell.
+static bool join_window_open(void)
+{
+  return (int32_t)(join_deadline - now_ms()) > 0;
+}
 static void join_event_handler(sl_zigbee_af_event_t *event)
 {
-  (void)event;
-  if (sl_zigbee_af_network_state() == SL_ZIGBEE_NO_NETWORK) {
-    sl_status_t status = sl_zigbee_af_network_steering_start();
-    sl_zigbee_app_debug_println("join: steering start 0x%04X", (unsigned)status);
+  sl_zigbee_af_event_set_inactive(event);
+  if (sl_zigbee_af_network_state() != SL_ZIGBEE_NO_NETWORK) {
+    return;
   }
+  if (!join_window_open()) {
+    sl_zigbee_app_debug_println("join: search window over");
+    return;
+  }
+  sl_status_t status = sl_zigbee_af_network_steering_start();
+  sl_zigbee_app_debug_println("join: steering start 0x%04X", (unsigned)status);
 }
 
 void sl_zigbee_af_network_steering_complete_cb(sl_status_t status, uint8_t totalBeacons, uint8_t joinAttempts, uint8_t finalState)
 {
   sl_zigbee_app_debug_println("join: done 0x%04X, beacons %d, attempts %d, state %d", (unsigned)status, totalBeacons, joinAttempts, finalState);
-  if (status != SL_STATUS_OK) {
+  if (status == SL_STATUS_OK) {
+    (void)pattern_play(PATTERN_JOINED, sizeof(PATTERN_JOINED) / sizeof(PATTERN_JOINED[0]));
+  } else if (join_window_open()) {
     sl_zigbee_af_event_set_delay_ms(&join_event, JOIN_RETRY_MS);
   }
 }
@@ -105,6 +358,7 @@ void sl_zigbee_af_stack_status_cb(sl_status_t status)
   if (status == SL_STATUS_NETWORK_UP) {
     sl_zigbee_af_ota_client_start_cb();
   } else if (status == SL_STATUS_NETWORK_DOWN && sl_zigbee_af_network_state() == SL_ZIGBEE_NO_NETWORK) {
+    join_deadline = now_ms() + JOIN_WINDOW_MS;       // removed from its network: look for another
     sl_zigbee_af_event_set_delay_ms(&join_event, JOIN_RETRY_MS);
   }
 }
@@ -124,25 +378,155 @@ static void status_event_handler(sl_zigbee_af_event_t *event)
   sl_zigbee_af_event_set_delay_ms(event, STATUS_PERIOD_MS);
 }
 
+// ---------------------------------------------------------------- state kept across power loss
+static void state_save_event_handler(sl_zigbee_af_event_t *event)
+{
+  sl_zigbee_af_event_set_inactive(event);
+  lamp_state_t now = { .on = light_is_on() ? 1 : 0, .level = light_level(), .mireds = light_mireds() };
+  if (!saved_state_valid || memcmp(&now, &saved_state, sizeof(now)) != 0) {
+    saved_state = now;
+    saved_state_valid = true;
+    nvm3_writeData(nvm3_defaultHandle, NVM3_KEY_LAMP_STATE, &saved_state, sizeof(saved_state));
+  }
+}
+
+// ---------------------------------------------------------------- start-up behaviour
+// Runs once, shortly after start, when the Zigbee plugins have applied their start-up settings
+// (StartUpOnOff, StartUpCurrentLevel, StartUpColorTemperature) and a rule program has had its
+// start-up event. Until then the LEDs are dark.
+//   - Not a power-up (update, crash, reset): put the light back as it was.
+//   - Power-up: a rule program may decide (H2_RULES_EV_POWER); otherwise the Zigbee settings stand.
+static void startup_event_handler(sl_zigbee_af_event_t *event)
+{
+  sl_zigbee_af_event_set_inactive(event);
+  if (!power_up && saved_state_valid) {
+    bool on = saved_state.on != 0;
+    sl_zigbee_af_write_server_attribute(LAMP_ENDPOINT, ZCL_LEVEL_CONTROL_CLUSTER_ID, ZCL_CURRENT_LEVEL_ATTRIBUTE_ID,
+                                        &saved_state.level, ZCL_INT8U_ATTRIBUTE_TYPE);
+    sl_zigbee_af_write_server_attribute(LAMP_ENDPOINT, ZCL_COLOR_CONTROL_CLUSTER_ID, ZCL_COLOR_CONTROL_COLOR_TEMPERATURE_ATTRIBUTE_ID,
+                                        (uint8_t *)&saved_state.mireds, ZCL_INT16U_ATTRIBUTE_TYPE);
+    sl_zigbee_af_write_server_attribute(LAMP_ENDPOINT, ZCL_ON_OFF_CLUSTER_ID, ZCL_ON_OFF_ATTRIBUTE_ID,
+                                        (uint8_t *)&on, ZCL_BOOLEAN_ATTRIBUTE_TYPE);
+  } else if (power_up && !h2_safe_mode_active()) {
+    local_change = true;             // whatever the program switches now is not "from outside"
+    bool handled = h2_rules_event(H2_RULES_SRC_SYSTEM, H2_RULES_EV_POWER, saved_state_valid && saved_state.on);
+    local_change = false;
+    sl_zigbee_app_debug_println("power-up: light decided by %s", handled ? "the rule program" : "the Zigbee start-up settings");
+  }
+  last_on = light_is_on();
+  output_ready = true;
+  apply_light();
+  sl_zigbee_af_event_set_delay_ms(&state_save_event, STATE_SAVE_DELAY_MS);
+}
+
+// ---------------------------------------------------------------- five power cycles: erase everything
+static uint8_t reset_stage;
+
+static void cycles_event_handler(sl_zigbee_af_event_t *event)
+{
+  sl_zigbee_af_event_set_inactive(event);
+  uint8_t zero = 0;                  // stayed up long enough: this was not a short power-up
+  nvm3_writeData(nvm3_defaultHandle, NVM3_KEY_LAMP_CYCLES, &zero, sizeof(zero));
+}
+
+// Count short power-ups in a row. Returns true on the one that completes the gesture.
+static bool count_power_cycle(void)
+{
+  uint8_t cycles = 0;
+  (void)nvm3_readData(nvm3_defaultHandle, NVM3_KEY_LAMP_CYCLES, &cycles, sizeof(cycles));
+  if (!power_up) {
+    cycles = 0;
+  } else if (cycles < 255) {
+    cycles++;
+  }
+  bool gesture = cycles >= CYCLES_FOR_RESET;
+  if (gesture) cycles = 0;
+  nvm3_writeData(nvm3_defaultHandle, NVM3_KEY_LAMP_CYCLES, &cycles, sizeof(cycles));
+  return gesture;
+}
+
+// Blink, tell the network we are leaving, erase all settings (network, rule program, light
+// state, everything else in the store), restart.
+static void reset_event_handler(sl_zigbee_af_event_t *event)
+{
+  sl_zigbee_af_event_set_inactive(event);
+  switch (reset_stage++) {
+    case 0:
+      sl_zigbee_app_debug_println("*** five power cycles: erasing everything ***");
+      sl_zigbee_af_event_set_delay_ms(event, pattern_play(PATTERN_ERASED, sizeof(PATTERN_ERASED) / sizeof(PATTERN_ERASED[0])) + 100);
+      break;
+    case 1:
+      if (sl_zigbee_af_network_state() != SL_ZIGBEE_NO_NETWORK) {
+        (void)sl_zigbee_leave_network(SL_ZIGBEE_LEAVE_NWK_WITH_NO_OPTION);
+        sl_zigbee_af_event_set_delay_ms(event, 1500);       // time for the leave message to go out
+      } else {
+        sl_zigbee_af_event_set_active(event);
+      }
+      break;
+    default:
+      lamp_hw_set_leds(0, 0);
+      sl_zigbee_clear_binding_table();
+      nvm3_eraseAll(nvm3_defaultHandle);
+      halReboot();
+      break;
+  }
+}
+
 // ---------------------------------------------------------------- start
 void sl_zigbee_af_main_init_cb(void)
 {
+  // Gates low first, in every mode.
   lamp_hw_init();
+  uint8_t cause = (uint8_t)(halGetExtendedResetInfo() >> 8);
+  power_up = (cause == RESET_POWERON || cause == RESET_BROWNOUT);
+  bool safe_mode = h2_safe_boot(H2_FIRMWARE_VERSION);
+  h2_safe_start();
+
+  sl_zigbee_af_event_init(&fade_event, fade_event_handler);
+  sl_zigbee_af_event_init(&pattern_event, pattern_event_handler);
+  sl_zigbee_af_event_init(&reset_event, reset_event_handler);
+  sl_zigbee_af_event_init(&cycles_event, cycles_event_handler);
+  sl_zigbee_af_event_init(&startup_event, startup_event_handler);
+  sl_zigbee_af_event_init(&state_save_event, state_save_event_handler);
+  sl_zigbee_af_event_init(&join_event, join_event_handler);
+  sl_zigbee_af_event_init(&fast_poll_event, fast_poll_event_handler);
+  sl_zigbee_af_event_init(&tap_event, tap_event_handler);
+  sl_zigbee_af_event_init(&status_event, status_event_handler);
+  saved_state_valid = nvm3_readData(nvm3_defaultHandle, NVM3_KEY_LAMP_STATE, &saved_state, sizeof(saved_state)) == ECODE_NVM3_OK;
+  join_deadline = now_ms() + JOIN_WINDOW_MS;
+  if (count_power_cycle()) {
+    // The gesture works in every mode, safe mode included. Nothing else starts.
+    sl_zigbee_af_event_set_delay_ms(&reset_event, 300);
+    return;
+  }
+  sl_zigbee_af_event_set_delay_ms(&cycles_event, CYCLE_SHORT_MS);
+
   uint8_t before[3], after[3];
   lamp_hw_flash_power_down(before, after);
+  sl_zigbee_af_set_long_poll_interval_ms_cb(LONG_POLL_MS);
+  sl_zigbee_af_set_short_poll_interval_ms_cb(SHORT_POLL_MS);
+  sl_zigbee_af_event_set_delay_ms(&join_event, 1000);
+
+  if (safe_mode) {
+    // Crash fallback (h2_safe.h): the Zigbee stack and the OTA client only. The rule engine is
+    // initialised stopped, so a program can still be erased or replaced. The light stays off.
+    sl_zigbee_app_debug_println("\r\nxiao_battery_lamp 0x%08X: SAFE MODE", H2_FIRMWARE_VERSION);
+    h2_rules_init(true);
+    return;
+  }
+
   tap_ready = lamp_hw_tap_start(TAP_THRESHOLD);
   sl_zigbee_app_debug_println("\r\nxiao_battery_lamp 0x%08X: battery %lu mV, flash %02X%02X%02X -> %02X%02X%02X, tap sensor %s",
                               H2_FIRMWARE_VERSION, (unsigned long)lamp_hw_battery_mv(),
                               before[0], before[1], before[2], after[0], after[1], after[2], tap_ready ? "ok" : "MISSING");
+  h2_rules_init(false);
+  // With a rule program, wait until it has had its start-up event (BOOT_EVENT_DELAY_MS).
+  sl_zigbee_af_event_set_delay_ms(&startup_event, h2_rules_active() ? 2 * BOOT_EVENT_DELAY_MS : 1);
 
-  sl_zigbee_af_event_init(&tap_event, tap_event_handler);
-  sl_zigbee_af_event_init(&status_event, status_event_handler);
-  sl_zigbee_af_event_init(&join_event, join_event_handler);
   if (tap_ready) {
     sl_zigbee_af_event_set_delay_ms(&tap_event, TAP_POLL_MS);
   }
   sl_zigbee_af_event_set_delay_ms(&status_event, 5000);
-  sl_zigbee_af_event_set_delay_ms(&join_event, 1000);
 }
 
 // ---------------------------------------------------------------- OTA

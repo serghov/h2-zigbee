@@ -63,6 +63,9 @@ struct h2_event {
                                       // ev->cluster / ev->attr now has the value ev->value
 #define H2_EV_FOUND        16         // source H2_SRC_REMOTE(n): that device was heard for the
                                       // first time (it answered a read, or reported)
+#define H2_EV_POWER        18         // battery lamp only. source H2_SRC_SYSTEM: the lamp was switched on at its
+                                      // supply; value = 1 if the light was on when it lost power. Return 1 after
+                                      // setting the light yourself; with 0 the Zigbee start-up settings apply.
 #define H2_EV_RELAY        17         // switches only. source H2_SRC_SYSTEM: something other than this program
                                       // switched a relay (hub, binding); value = the relay.
                                       // Radio messages here come from the small allowance.
@@ -131,6 +134,10 @@ H2_FN(13, long, max_clicks,   long button, long clicks, long wait);
 // 300 each). For all buttons; back to the defaults when the program is replaced. The
 // hold time also applies to the long press that starts joining while off the network.
 H2_FN(19, long, press_times,  long hold_ms, long double_ms);
+
+// Functions that only one kind of device has; -1 if this device does not have the function.
+// Use the named wrappers of the device's header (for the battery lamp: lib/lamp.h).
+H2_FN(20, long, device,       long function, long a, long b, long c);
 
 // ---- for the Home Assistant panel ----------------------------------------------------------
 // These say what the panel shows for a program besides its source. They compile to

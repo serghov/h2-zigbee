@@ -4,8 +4,14 @@
 
 #include "h2_rules.h"
 #include "h2_bpf.h"
-#include "h2_relay.h"
 #include "h2_variant.h"
+// Devices without the H2 wall module (the lamp) set H2_HAS_WALL_MODULE to 0 in h2_variant.h.
+#ifndef H2_HAS_WALL_MODULE
+#define H2_HAS_WALL_MODULE 1
+#endif
+#if H2_HAS_WALL_MODULE
+#include "h2_relay.h"
+#endif
 #if H2_HAS_LED_ENDPOINTS
 #include "h2_led_ep.h"
 #endif
@@ -24,7 +30,9 @@
 #define BUDGET_ACTIONS        16     // relay, level, LED, log and gesture calls per event
 #define TIMER_MIN_MS          50
 #define ZCL_PAYLOAD_MAX       64
+#ifndef BOOT_EVENT_DELAY_MS            // a variant may set its own in h2_variant.h
 #define BOOT_EVENT_DELAY_MS   500
+#endif
 
 typedef struct {
   uint16_t length;
@@ -214,6 +222,13 @@ static long send_zcl_frame(bool group, uint16_t dest, uint8_t dest_endpoint, uin
 // Host functions (numbers match rules/h2_rules.h)
 // ---------------------------------------------------------------------------
 
+// Default for devices that have no functions of their own.
+__attribute__((weak)) bool h2_rules_host_device(uint32_t function, int32_t a, int32_t b, int32_t c, int32_t *result)
+{
+  (void)function; (void)a; (void)b; (void)c; (void)result;
+  return false;
+}
+
 static uint64_t helper(h2_bpf_vm_t *m, uint32_t id, const uint64_t a[5], bool *ok)
 {
   // Host functions that drive hardware or print are limited per event, like radio
@@ -359,6 +374,13 @@ static uint64_t helper(h2_bpf_vm_t *m, uint32_t id, const uint64_t a[5], bool *o
       uint16_t dbl  = a[1] == 0 ? 0 : (a[1] < 100 ? 100 : (a[1] > 1000 ? 1000 : (uint16_t)a[1]));
       h2_rules_host_press_times(hold, dbl);
       return 0;
+    }
+    case 20: { // device(function, a, b, c): functions that only one kind of device has
+      int32_t result = -1;
+      if (!h2_rules_host_device((uint32_t)a[0], (int32_t)a[1], (int32_t)a[2], (int32_t)a[3], &result)) {
+        return (uint64_t)-1;
+      }
+      return (uint64_t)(int64_t)result;
     }
     case 13:  // max_clicks(button, clicks, wait)
       if (a[1] < 1 || a[1] > 3) return (uint64_t)-1;
@@ -1102,8 +1124,10 @@ bool h2_rules_attr_write(uint16_t attr_id, uint8_t zcl_type, const uint8_t *data
         *ok = true;
         break;
       case H2_RULES_OP_WALL:
+#if H2_HAS_WALL_MODULE
         h2_relay_set_combined((arg & 1) != 0);
         *ok = true;
+#endif
         break;
       default:
         break;

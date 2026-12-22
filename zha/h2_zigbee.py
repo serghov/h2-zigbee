@@ -176,3 +176,11 @@ class H2Cluster(XiaomiAqaraE1Cluster):
     .prevent_default_entity_creation(endpoint_id=1, cluster_id=0x0B04, unique_id_suffix="rms_voltage")
     .add_to_registry()
 )
+
+(
+    # Battery desk lamp (xiao_battery_lamp). ZHA handles the light without a quirk; this adds
+    # the rule program and boot diagnostics attributes on the manufacturer cluster.
+    QuirkBuilder("h2-zigbee", "xiao_battery_lamp")
+    .replaces(H2Cluster)
+    .add_to_registry()
+)

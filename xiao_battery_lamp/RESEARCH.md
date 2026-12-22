@@ -221,9 +221,82 @@ Same project, `app.c` rewritten; the pin map is now in `lamp_board.h`.
 
 **Bench state left behind:** the bench Home Assistant container is running (it was stopped before), and the lamp is a device on the bench network.
 
+## OTA, first try (2026-12-22, `0x00000001` -> `0x00000002`, abandoned)
+
+- Version 2 is version 1 plus a 250 ms short poll interval. Its `.ota` file went into the bench Home Assistant's `/config/zigpy_ota/`; after a restart of the bench Home Assistant the update entity offered `0x00000002`.
+- `update.install` started the download. It runs at one 50-byte block per second, the poll interval of version 1, so about 64 minutes for the 181 kB image (11.7 % after 7.5 minutes). Version 2 and later ask four times as often while downloading.
+- Abandoned at about 25 % on the user's suggestion: faster to flash over USB and time an update from a build with the short poll interval.
+- Not yet looked at: the H2 firmware erases the OTA storage slot at every start "so stale OTA images don't get re-applied"; the lamp does not.
+
+## Rule engine and safe mode (2026-12-22, version `0x00000003`)
+
+The user asked for the H2 rule interpreter in the lamp so behaviour can be tuned without a firmware update. Agreed split: rules decide what the lamp does (what a tap does, presets, fades, timers, low-battery behaviour); firmware keeps tap detection, PWM and colour mixing, battery measurement and cutoff, Zigbee, OTA and safe mode.
+
+**Shared code, changed** (both H2 variants still compile as release builds with these changes; not run on H2 hardware):
+
+- `common/h2_rules.c`: the wall-module include and the WALL operation are now inside `H2_HAS_WALL_MODULE` (1 unless a variant's `h2_variant.h` says 0). New host call 20, `device(function, a, b, c)`, for functions only one kind of device has; it calls `h2_rules_host_device()`, which has a weak default that returns "no such function".
+- `common/h2_rules.h`, `rules/h2_rules.h`: the declarations for that.
+- New `common/h2_rules_zcl.c`/`.h`: the rules attributes over Zigbee by themselves (manufacturer-specific read and write on cluster `0xFCC0`), for a device with no other attributes there. `h2_opple.c` is untouched and still serves the same attributes for the H2 variants.
+- New `rules/lib/lamp.h` (named wrappers for the lamp's functions) and `rules/examples/lamp_demo.c` (tap steps through off, night light, reading light; presets and tap threshold as public variables). The demo compiles to 816 bytes with `rules/h2rules.py` and the system clang 18.
+- `zha/h2_zigbee.py`: an entry for `h2-zigbee` / `xiao_battery_lamp` that adds the manufacturer cluster. Not yet copied to the bench.
+
+**Lamp side**
+
+- `h2_variant.h` and `h2_led_config.h` in the lamp folder let `h2_rules.c`, `h2_bpf.c` and `h2_safe.c` compile unchanged: one "relay" (the light), no wall module, no LED endpoints; the safe-mode blink LED is the XIAO's user LED.
+- For a rule program a tap is a single click of button 0; if the program does not take it, the lamp toggles. `relay_set`/`relay_get` switch and read the light, `level_set` sets the brightness, and a switch made from outside arrives as the relay-changed event.
+- Lamp functions: 1 colour temperature, 2 read level / colour / battery, 3 tap threshold, 4 idle poll interval.
+- Safe mode from `common/h2_safe.c` as on the switches: after repeated short boots the lamp runs only the Zigbee stack and the OTA client, with the light off; rule attributes and boot diagnostics stay reachable.
+- Watchdog configuration copied from the dimmer (enabled).
+- Settings store enlarged from 32 to 40 kB, the size `h2_rules.c` budgets for. Whether the lamp keeps its network across that change is not known.
+- The manufacturer cluster `0xFCC0` is now in the endpoint's cluster list (all its H2 attributes switched off in the configuration).
+- After any incoming message the lamp polls every 250 ms for 3 s, so commands that come in groups and program uploads do not wait a second each.
+
+**Run so far:** this source built as version `0x00000002` was flashed over USB (the old version 2 could not be rebuilt exactly, so the update below delivers the same code as version 3). It starts in normal mode, joined the bench network again when it was opened, and ZHA applied the quirk (`h2_zigbee:(h2-zigbee / xiao_battery_lamp)`, cluster `0xfcc0` in the endpoint). The USB flash erases the whole chip, so nothing is learnt about keeping the network across the larger settings store.
+
+**Not done:** uploading a program; the Home Assistant panel for the lamp; double tap; a fade engine for changes made by a program (they apply at once).
+
+## OTA, second try (2026-12-22, `0x00000002` -> `0x00000003`)
+
+- Started from the bench Home Assistant after the quirk and `xiao_battery_lamp_0x03.ota` were put on the bench (the bench quirk before this is saved in the session scratch folder only; the repository copy is the newer one anyway).
+- Rate with the 250 ms short poll: 41 % after 6.5 minutes, so about 16 minutes for 190 kB, four times the first try.
+- **Result: complete.** 981 s from the install call to the lamp reporting `0x00000003`. It restarted into the new version and was still on the network (same PAN and address). Nothing odd on later restarts so far, without erasing the OTA slot at start as the H2 firmware does.
+
+## Joining, erasing and start-up behaviour (2026-12-22, version `0x00000004`; flashed, the new behaviours NOT yet exercised)
+
+Decided by the user:
+
+- **Five short power cycles erase everything** (network, rule program, all settings). A power-up counts as short if the lamp is switched off again within 5 s. Works in safe mode too. Only on battery: the base switch does not cut power while the XIAO is on USB.
+- **Blink patterns:** three quick amber blinks when the erase gesture is recognised; two slow white pulses when the lamp has joined a new network. **No pattern while searching.**
+- **Off a network** the lamp looks for an open one for 3 minutes after power-up, or after it was removed from its network, silently, then stops. It stays usable as a plain lamp (tap) meanwhile and afterwards.
+- **Light after power-up** follows the standard Zigbee settings (StartUpOnOff, StartUpCurrentLevel, StartUpColorTemperature, which ZHA shows as "power-on behavior" and so on), and **a rule program can take it over**: it gets `H2_EV_POWER` (value 1 if the light was on when power was lost) and returns 1 after setting the light itself.
+
+How it is built:
+
+- The SDK's plugins apply the start-up settings at every start, not only after a power-up. The firmware therefore keeps its own copy of on/off, level and colour in the settings store (written 2 s after the last change) and, after a start that was not a power-up (update, crash, reset), puts the light back as it was.
+- The LEDs stay dark until this is settled: 1 ms after start without a rule program, 100 ms with one (the program's start-up event now comes after 50 ms on the lamp; `BOOT_EVENT_DELAY_MS` can be set per device in `h2_variant.h`, 500 ms on the switches as before).
+- Power-up means the reset cause is power-on or brown-out.
+- The cycle counter is one byte in the settings store, cleared after 5 s of running. Erasing sends a network leave, waits 1.5 s, erases the whole store and restarts.
+- New rule event `H2_RULES_EV_POWER` (18) in `common/h2_rules.h` and `rules/h2_rules.h`.
+- Settings store keys used by the lamp: `0x0300` cycle counter, `0x0301` light state.
+
+
+## Rule programs over Zigbee: first run (2026-12-22, versions `0x00000004` and `0x00000005`)
+
+- **Manufacturer code.** The first upload failed: ZHA sent the manufacturer-specific requests with code `0x1002`, the SDK default the lamp announced in its node descriptor, and the lamp's handler only accepts `0x115F`. Fixed by setting the lamp's manufacturer code to `0x115F` in the cluster configuration, as the H2 firmware has it. The lamp had to be removed from ZHA and paired again for ZHA to read the new node descriptor.
+- **Upload works** (`zha/rules_zha.py` from the bench container): `rules/examples/lamp_demo.c`, 816 bytes, in 4.9 s; state "running", no faults; settings store 2104 -> 2972 bytes.
+- **Public variables work**: all six read back with the values the program set at start (0, 40, 555, 254, 300, 8).
+- **Crash found and fixed.** Writing the "step" variable made the program switch the light on, and the lamp took a bus fault (null pointer) in the SDK's Level Control plugin: `sl_zigbee_af_on_off_cluster_set_value_cb()` ends in `moveToLevelHandler()`, which reads the endpoint of "the command being handled", and there is none when the switch comes from the firmware itself and no cluster command has arrived since start. The tap toggle used the same call, so a tap right after power-up would have crashed too; earlier taps worked only because a command had been handled before. From `0x00000005` the firmware writes the On/Off attribute directly and has its own short fade (the LED outputs move to their target at full scale per 250 ms), which also smooths changes a program makes.
+- **After the fix** (written from Home Assistant, read back as light state): step 1 -> on at level 40; step 2 -> level 254; night level changed to 120, step 1 -> level 120; step 0 -> off. Colour temperature attribute read directly: 555 in step 1, 300 in step 2. No faults.
+- **Open:** Home Assistant's light entity does not follow colour changes the lamp makes itself (it kept showing 3389 K); level and on/off changes do arrive. Not looked into (reporting configuration for colour temperature is the first suspect).
+- **Not tried:** the tap stepping through the presets by hand, the tap-threshold variable, the power-on event, the Home Assistant panel.
+- **Safe mode did its job in passing:** the crash restarted the lamp once, it came back in normal mode on the network.
+
+**New tool:** `tools/flash_app.sh <application.bin>` writes only the application pages over USB and leaves the bootloader and the settings store alone, so the lamp keeps its network and rule program. `tools/flash.sh` still erases everything.
+
 ## Next steps
 
-1. OTA through the bench ZHA; battery reporting (Power Configuration cluster); real sleep with the console off and a current measurement; a recovery path that does not need USB (leave/rejoin gesture, safe mode, watchdog).
+1. Real sleep and a current measurement (the console and the 50 ms tap poll keep the processor awake now); battery reporting (Power Configuration cluster) and the low-voltage cutoff.
+2. Try on battery, by hand: the five-power-cycle erase and its blink pattern, the joined pattern, the 3-minute search window, the start-up settings and the power-on event.
 2. Tap settings as writable attributes; tune them with the lamp assembled. Decide between polled slap detection and the capacitive plate once the cost of polling is measured.
 3. Decide what the lamp takes from `common/` (safe mode, OTA image creation, rules).
 4. Add Zigbee (end-device library, colour-temperature light, OTA), join the bench ZHA network, test control and OTA while sleepy.

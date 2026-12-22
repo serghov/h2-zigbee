@@ -14,10 +14,20 @@ include(xiao_battery_lamp.cmake)
 
 add_executable(xiao_battery_lamp
     # Add additional sources here
+    "../../common/h2_bpf.c"
+    "../../common/h2_rules.c"
+    "../../common/h2_rules_zcl.c"
+    "../../common/h2_safe.c"
 )
 
 target_include_directories(xiao_battery_lamp PUBLIC
     # Add additional include paths here
+)
+
+# Include dirs on slc so app.c (compiled under slc) can find common/ headers
+target_include_directories(slc PUBLIC
+    "../../common"
+    ".."
 )
 
 target_compile_definitions(xiao_battery_lamp PUBLIC

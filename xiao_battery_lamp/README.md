@@ -17,6 +17,7 @@ and the flasher in the project folder above this repository (`<project>/flasher/
     tools/probe.sh reset
     tools/flash.sh <bootloader.bin> <application.bin>
     tools/flash.sh --full <image.bin>
+    tools/flash_app.sh <application.bin>   # application only; keeps network and rule program
 
 The tools refuse to run unless exactly one XIAO MG24 is connected and no Pico debug probe is
 plugged in.

@@ -1,0 +1,28 @@
+// The battery desk lamp (xiao_battery_lamp) for rule programs.
+//
+// The lamp has no buttons. A tap on it arrives as button 0: H2_EV_SINGLE from H2_SRC_BUTTON(0).
+// Return 1 for it to take the tap over; otherwise the firmware toggles the light.
+// relay_set(0, H2_ON / H2_OFF / H2_TOGGLE) switches the light, relay_get(0) reads it, and
+// level_set(0, 1..254) sets the brightness. A change of on/off made from outside (hub, another
+// device) arrives as H2_EV_RELAY.
+#ifndef H2_LIB_LAMP_H
+#define H2_LIB_LAMP_H
+
+#include "../h2_rules.h"
+
+#define LAMP_MIREDS_COOL   153      // white LEDs only
+#define LAMP_MIREDS_WARM   555      // amber LEDs only
+
+// Colour temperature in mireds (153 cool .. 555 warm).
+H2_INLINE long lamp_color_set(long mireds)   { return device(1, mireds, 0, 0); }
+H2_INLINE long lamp_color_get(void)          { return device(2, 2, 0, 0); }
+H2_INLINE long lamp_level_get(void)          { return device(2, 1, 0, 0); }   // 1..254
+H2_INLINE long lamp_battery_mv(void)         { return device(2, 3, 0, 0); }
+// Tap sensitivity: threshold in steps of 62.5 mg (1..31, lower = more sensitive); 0 = the
+// firmware default. Kept until the program is replaced or the lamp restarts.
+H2_INLINE long lamp_tap_threshold(long steps) { return device(3, steps, 0, 0); }
+// How often the lamp asks its parent for messages while idle, in milliseconds (250..10000);
+// 0 = the firmware default. Shorter reacts faster and uses more battery.
+H2_INLINE long lamp_poll_ms(long ms)          { return device(4, ms, 0, 0); }
+
+#endif
