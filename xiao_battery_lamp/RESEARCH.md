@@ -649,7 +649,7 @@ Files `recordings/2026-12-22_glued_head_10taps_52hz.csv` and `..._glued_desk_11k
 - Detect the XIAO's own USB (the USB-to-serial chip is only powered from USB and should hold the console RX line, PA09, high; to be verified on the lamp). While it is plugged in: no battery reports (hold the last value), Basic PowerSource = mains, and a "USB power" flag readable over Zigbee, as a binary sensor in the quirk. The base charger is left alone: values during charging are skewed anyway (user).
 - Smooth the battery percentage (see above).
 
-## Version `0x00000012`: USB detection, mains while on USB, battery level from the highest readings (2026-12-23). Built and reviewed, NOT on the lamp yet
+## Version `0x00000012`: USB detection, mains while on USB, battery level from the highest readings (2026-12-23)
 
 **Why the battery level jumped.** Reads of the cell voltage 50 minutes after the light test: 3957, 3976, 3975, 3937, 3979 mV, each already the mean of eight. Three agree within 4 mV, two are 20 and 40 mV low. Low readings are never matched by high ones. Likely cause (not proven): current through the lamp's wiring while the radio sends pulls the voltage at the board down, the same resistance that gives 200 mV of sag with the LEDs on; a read over Zigbee comes with radio activity. So the best estimate is the highest reading, not the mean.
 
@@ -672,6 +672,27 @@ Files `recordings/2026-12-22_glued_head_10taps_52hz.csv` and `..._glued_desk_11k
 | Cutoff at partial brightness comes a little later than before (the highest of four leans to the unloaded value); never later than a true 3.2 V if readings are only ever low | Accepted |
 
 **Not tested:** everything in this version; it has not run on hardware.
+
+## The update to `0x00000012` over Zigbee failed and left the lamp in a restart loop (2026-12-23)
+
+**What happened.** The download ran to 99.84 % (178,400 of 178,682 bytes, 19:16:38 UTC), then the lamp announced itself on the network again (19:16:49) and from then on restarted every 39.6 s. The hub's update entity went to "unknown".
+
+**What the loop was** (from the SDK's `ota-client.c` and the messages on the air): the lamp still ran `0x11`. At each start its update client found "a fully downloaded file" of another version in storage, sent `upgrade_end` ten times 3.25 s apart, got no answer (the hub's update session had ended), and then installed anyway (`UPGRADE_AFTER_TIMEOUT`): `sl_util_af_slot_manager_boot_slot(0)`, restart into the bootloader, which did not install, back into `0x11`. Reset cause each time 0x0600. Answering `upgrade_end` by hand (`zha.issue_zigbee_cluster_command`, command 7) changed nothing, as expected: it only starts the same install sooner.
+
+**Why the bootloader did not install: the stored image is incomplete.** Flash read out over USB (`dumps/lamp_stuck_0x11_with_0x12_in_slot/`, two reads identical). The slot holds the GBL from offset 0 and the OTA header in its last page. Compared with the built GBL (178,620 bytes): identical up to offset 0x2B8A2 (178,338), then two zero bytes and erased flash: **the last 282 bytes were never written.** That is exactly where the hub's progress log stops. The update file itself is fine (valid GBL, identical to the build).
+
+**Not explained:**
+- why the last 282 bytes did not arrive or were not written (a restart of the lamp at that moment? the reset history had been overwritten by the loop);
+- why the client then took the file for complete. The earlier updates (v2 to v3, `0x10` to `0x11`) went through; whether each of them went into a freshly erased slot is not known.
+
+**Way out taken:** USB (the user took the top off): `0x12` battery build flashed with `flash_app.sh`. The client now finds the stored file to be the running version, sent `QueryNextImage` with version 18, and the loop is over. Rule program and network kept.
+
+**Consequences:**
+- **Do not update lamps over Zigbee until this is understood**, or at least until the firmware checks the stored image itself before handing it to the bootloader (`bootloader_verifyImage`) and drops it if it is bad. Without USB the only ways out of this loop would have been the erase gesture (if the update state is in the settings store, not checked) or aborting the client from the hub with a Default Response to `upgrade_end` carrying an error status (seen in the SDK source, not tried; ZHA has no service for it).
+- A crash or loop with more than 10 s between restarts never reaches safe mode (known from the first review); this was such a loop.
+- While it lasted (about 30 minutes) the lamp was awake and on the radio most of the time.
+
+**First results for `0x12` on USB:** the hub received "USB power 1" 5 s after the start; Basic PowerSource reads mains; the battery level in Home Assistant stays at the last value (82.5 %); `lamp_tap_filter` running, no faults. Still to check: unplugged (USB power off, battery level back after about 8 minutes).
 
 ## Next steps
 
