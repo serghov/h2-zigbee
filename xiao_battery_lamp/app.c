@@ -16,7 +16,7 @@
 #include "nvm3_default.h"
 
 // The OTA build step reads this line (common/create_ota.cmake), hence the shared name.
-#define H2_FIRMWARE_VERSION  0x00000011  // increment for each OTA release
+#define H2_FIRMWARE_VERSION  0x00000012  // increment for each OTA release
 #define LAMP_MANUFACTURER_ID 0x115F      // same as the H2 images, so the same OTA setup serves both
 #define LAMP_IMAGE_TYPE_ID   0x4C50
 
@@ -43,6 +43,7 @@
 #define NVM3_KEY_LAMP_TAP    0x0303      // the tap sensor setting (LAMP_ATTR_TAP_SENSOR)
 #define LAMP_ATTR_TAP_SENSOR 0xFFD0      // on the rules cluster: 1 = tap sensor on (default), 0 = off
 #define LAMP_ATTR_BATTERY_MV  0xFFD5      // read only: cell voltage in mV
+#define LAMP_ATTR_USB_POWER   0xFFD6      // read only, reported on change: 1 = the XIAO's USB socket is powered
 #define REJOIN_RETRY_MS      300000      // parent lost and the stack gave up: try again this often,
 #define REJOIN_FIRST_MS      30000       // ... after a first try this soon and a second after twice that
 #define POLL_MAX_MS          3000        // longest idle poll a program may ask for (parents drop held messages)
@@ -165,6 +166,8 @@ static const pattern_step_t PATTERN_JOINED[] = {     // two slow white pulses
 static const pattern_step_t *pattern;
 static uint8_t pattern_len, pattern_pos;
 static void apply_light(void);
+static uint32_t battery_settled_mv(void);
+static uint32_t battery_read_best(void);
 
 static void pattern_event_handler(sl_zigbee_af_event_t *event)
 {
@@ -564,14 +567,14 @@ bool h2_rules_zcl_device_attr_get(uint16_t attr_id, uint32_t *value)
   if (lamp_capture_attr_get(attr_id, value)) return true;
   if (attr_id == LAMP_ATTR_BATTERY_MV) {
     // The cell voltage in mV, for logging: the standard attribute only has 100 mV steps.
-    // The mean of eight readings; 0 = no reading.
-    uint32_t sum = 0;
-    for (int i = 0; i < 8; i++) {
-      uint32_t mv = lamp_hw_battery_mv();
-      if (mv == 0) { sum = 0; break; }
-      sum += mv;
-    }
-    *value = (sum + 4) / 8;
+    // The settled value of the last minutes if there is one (a reading taken while the radio
+    // answers this very request comes out low); 0 = no reading.
+    uint32_t mv = battery_settled_mv();
+    *value = mv != 0 ? mv : battery_read_best();
+    return true;
+  }
+  if (attr_id == LAMP_ATTR_USB_POWER) {
+    *value = lamp_hw_usb_present() ? 1 : 0;
     return true;
   }
   if (attr_id != LAMP_ATTR_TAP_SENSOR) return false;
@@ -811,16 +814,17 @@ static uint8_t battery_half_percent(uint32_t mv)
 // it never looks stale there (the reports the hub sets up only come when the value moves,
 // and that set-up is lost when the lamp is erased).
 #define BATTERY_SEND_PERIOD_MIN  60
-static void battery_send(void)
+static bool battery_level_fresh;
+static bool battery_send(void)
 {
-  if (sl_zigbee_af_network_state() != SL_ZIGBEE_JOINED_NETWORK) return;
+  if (sl_zigbee_af_network_state() != SL_ZIGBEE_JOINED_NETWORK) return false;
   uint8_t volts = 0, percent = 0;
   if (sl_zigbee_af_read_server_attribute(LAMP_ENDPOINT, ZCL_POWER_CONFIG_CLUSTER_ID, ZCL_BATTERY_VOLTAGE_ATTRIBUTE_ID,
                                          &volts, sizeof(volts)) != SL_ZIGBEE_ZCL_STATUS_SUCCESS
       || sl_zigbee_af_read_server_attribute(LAMP_ENDPOINT, ZCL_POWER_CONFIG_CLUSTER_ID, ZCL_BATTERY_PERCENTAGE_REMAINING_ATTRIBUTE_ID,
                                             &percent, sizeof(percent)) != SL_ZIGBEE_ZCL_STATUS_SUCCESS
-      || volts == 0) {
-    return;                            // nothing measured yet
+      || volts == 0 || !battery_level_fresh) {
+    return false;                      // nothing measured yet, or only from before the light or USB was on
   }
   uint8_t frame[] = {
     0x18,                              // global command, server to client, no default response
@@ -837,20 +841,120 @@ static void battery_send(void)
     .options             = SL_ZIGBEE_AF_DEFAULT_APS_OPTIONS | SL_ZIGBEE_APS_OPTION_ENCRYPTION,
   };
   (void)sl_zigbee_af_send_unicast(SL_ZIGBEE_OUTGOING_DIRECT, 0x0000, &aps, sizeof(frame), frame);
+  return true;
+}
+
+// The XIAO's own USB socket (used for flashing and the console; the lamp's charger is in its
+// base and is not seen here). While it is powered the XIAO's charger feeds the cell and the
+// reading says nothing about the charge: no battery values go out, and the lamp calls itself
+// mains powered. A few minutes after it is unplugged the values resume.
+#define USB_SETTLE_MINUTES  5
+static bool usb_power;
+static uint8_t usb_settle;
+
+static bool usb_power_send(void)
+{
+  if (sl_zigbee_af_network_state() != SL_ZIGBEE_JOINED_NETWORK) return false;
+  uint8_t frame[] = {
+    0x1C,                              // global command, manufacturer specific, server to client, no default response
+    0x5F, 0x11,                        // manufacturer code of the rules cluster
+    sl_zigbee_af_next_sequence(),
+    0x0A,                              // report attributes
+    (uint8_t)LAMP_ATTR_USB_POWER, (uint8_t)(LAMP_ATTR_USB_POWER >> 8), ZCL_INT32U_ATTRIBUTE_TYPE,
+    usb_power ? 1 : 0, 0, 0, 0,
+  };
+  sl_zigbee_aps_frame_t aps = {
+    .profileId           = 0x0104,
+    .clusterId           = 0xFCC0,
+    .sourceEndpoint      = LAMP_ENDPOINT,
+    .destinationEndpoint = 1,
+    .options             = SL_ZIGBEE_AF_DEFAULT_APS_OPTIONS | SL_ZIGBEE_APS_OPTION_ENCRYPTION,
+  };
+  (void)sl_zigbee_af_send_unicast(SL_ZIGBEE_OUTGOING_DIRECT, 0x0000, &aps, sizeof(frame), frame);
+  return true;
+}
+
+// Once a minute. The state goes to the hub when it changes, and again every hour (also the
+// first time the lamp is on the network): one message can get lost, and the hub has no other
+// way to learn it.
+static void usb_power_check(void)
+{
+  static uint8_t minutes_since_send = 255;                   // due
+  bool now = lamp_hw_usb_present();
+  if (usb_settle > 0) usb_settle--;
+  if (minutes_since_send < 255) minutes_since_send++;
+  if (now != usb_power) {
+    usb_power = now;
+    if (!now) usb_settle = USB_SETTLE_MINUTES;
+    uint8_t source = now ? 0x01 : 0x03;  // Basic cluster PowerSource: mains (single phase) / battery
+    sl_zigbee_af_write_server_attribute(LAMP_ENDPOINT, ZCL_BASIC_CLUSTER_ID, ZCL_POWER_SOURCE_ATTRIBUTE_ID,
+                                        &source, ZCL_ENUM8_ATTRIBUTE_TYPE);
+    minutes_since_send = 255;          // due now
+  }
+  if (minutes_since_send >= 60 && usb_power_send()) {
+    minutes_since_send = 0;
+  }
+}
+
+// A reading is only ever too low, never too high: current drawn through the lamp's wiring
+// (the radio sending, the LEDs) pulls the voltage at the board down for its duration; 10 of
+// 128 single readings in a night were 20 to 90 mV low (RESEARCH.md). So: the highest of a few
+// readings a few milliseconds apart, and for the level sent to the hub the highest of the
+// last minutes with the light off.
+#define BATTERY_WINDOW      5          // minutes
+#define BATTERY_WINDOW_MIN  3          // this many before a level is given
+static uint16_t battery_window[BATTERY_WINDOW];
+static uint8_t battery_window_n, battery_window_pos;
+// battery_level_fresh (declared above): the attributes hold a level from the current stretch at rest
+
+static uint32_t battery_read_best(void)
+{
+  uint32_t best = 0;
+  for (int i = 0; i < 4; i++) {
+    if (i) halCommonDelayMilliseconds(5);
+    uint32_t mv = lamp_hw_battery_mv();
+    if (mv > best) best = mv;
+  }
+  return best;
+}
+
+static uint32_t battery_settled_mv(void)
+{
+  if (battery_window_n < BATTERY_WINDOW_MIN) return 0;
+  uint32_t best = 0;
+  for (uint8_t i = 0; i < battery_window_n; i++) {
+    if (battery_window[i] > best) best = battery_window[i];
+  }
+  return best;
 }
 
 static void battery_report(uint32_t mv)
 {
   static uint8_t reported_percent = 0xFF;
-  if (mv == 0 || target_white != 0 || target_amber != 0 || out_white != 0 || out_amber != 0) {
+  if (mv == 0 || target_white != 0 || target_amber != 0 || out_white != 0 || out_amber != 0
+      || usb_power || usb_settle > 0) {
+    battery_window_n = 0;              // start afresh once the light is off and USB is out
+    battery_window_pos = 0;
+    battery_level_fresh = false;       // what the attributes hold is from before
     return;
   }
+  battery_window[battery_window_pos] = (uint16_t)(mv > 65535u ? 65535u : mv);
+  battery_window_pos = (uint8_t)((battery_window_pos + 1) % BATTERY_WINDOW);
+  if (battery_window_n < BATTERY_WINDOW) battery_window_n++;
+  mv = battery_settled_mv();
+  if (mv == 0) {
+    return;                            // not enough minutes at rest yet
+  }
+  battery_level_fresh = true;          // also when the level below is close enough to the old one to stay
   uint8_t volts = (uint8_t)((mv + 50) / 100);
   uint8_t percent = battery_half_percent(mv);
   // Small changes are noise: move the reported level only by 2 % or more (or to an end).
   int diff = (int)percent - (int)reported_percent;
   if (reported_percent != 0xFF && diff > -4 && diff < 4 && percent != 0 && percent != 200) {
     return;
+  }
+  if (percent == reported_percent) {
+    return;                            // at an end and unchanged: a write would be reported every minute
   }
   reported_percent = percent;
   sl_zigbee_af_write_server_attribute(LAMP_ENDPOINT, ZCL_POWER_CONFIG_CLUSTER_ID, ZCL_BATTERY_VOLTAGE_ATTRIBUTE_ID,
@@ -866,7 +970,7 @@ static void battery_report(uint32_t mv)
 static bool battery_check(void)
 {
   static uint8_t low_readings;
-  uint32_t mv = lamp_hw_battery_mv();
+  uint32_t mv = battery_read_best();
   if (mv == 0) {
     return false;                    // no reading
   }
@@ -893,11 +997,17 @@ static void status_event_handler(sl_zigbee_af_event_t *event)
   sl_zigbee_app_debug_println("battery %lu mV, network state %d, acceleration %d %d %d mg",
                               (unsigned long)lamp_hw_battery_mv(), sl_zigbee_af_network_state(), xyz[0], xyz[1], xyz[2]);
 #endif
+  usb_power_check();                                         // before the battery, which depends on it
   bool recheck = battery_check();
-  static uint8_t minutes_since_send = BATTERY_SEND_PERIOD_MIN - 2;   // the first one two minutes after start
-  if (!recheck && ++minutes_since_send >= BATTERY_SEND_PERIOD_MIN) {
-    minutes_since_send = 0;
-    battery_send();
+  static uint8_t minutes_since_send = BATTERY_SEND_PERIOD_MIN - 2;   // the first one a few minutes after start
+  if (!recheck && minutes_since_send < 255) minutes_since_send++;
+  if (!recheck && minutes_since_send >= BATTERY_SEND_PERIOD_MIN && !usb_power && usb_settle == 0) {
+    // Due, and the level means something. If there is no fresh level (the first minutes
+    // after a start, with the light on, or just after the light or USB went off) it stays due
+    // and goes out as soon as there is one.
+    if (battery_send()) {
+      minutes_since_send = 0;
+    }
   }
   if (!tap_ready && !h2_safe_mode_active()) {
     // The sensor did not answer at start: keep trying, once a minute.

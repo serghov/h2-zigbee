@@ -125,6 +125,8 @@ class H2Cluster(XiaomiAqaraE1Cluster):
         tap_capture_uptime = _attr(0xFFD4, t.uint32_t, "r")
         # Battery lamp only: cell voltage in mV (the standard attribute has 100 mV steps)
         lamp_battery_mv = _attr(0xFFD5, t.uint32_t, "r")
+        # Battery lamp only: 1 = the XIAO's own USB socket is powered (no battery values then)
+        lamp_usb_power = _attr(0xFFD6, t.uint32_t, "r")
         rule_var_0 = _attr(0xFFA0, t.int32s)
         rule_var_1 = _attr(0xFFA1, t.int32s)
         rule_var_2 = _attr(0xFFA2, t.int32s)
@@ -201,5 +203,7 @@ class H2Cluster(XiaomiAqaraE1Cluster):
     .replaces(H2Cluster)
     .switch("tap_sensor", H2Cluster.cluster_id, endpoint_id=1,
             translation_key="tap_sensor", fallback_name="Tap sensor")
+    .binary_sensor("lamp_usb_power", H2Cluster.cluster_id, endpoint_id=1,
+                   translation_key="lamp_usb_power", fallback_name="USB power")
     .add_to_registry()
 )

@@ -14,6 +14,9 @@ void lamp_hw_set_leds(uint32_t white, uint32_t amber);
 
 // Cell voltage in millivolts, 0 if the conversion did not finish.
 uint32_t lamp_hw_battery_mv(void);
+// True while the XIAO's own USB socket is powered. Seen on the console receive line: the
+// USB-to-serial chip is only powered from USB and holds that line high when idle.
+bool lamp_hw_usb_present(void);
 
 // Motion sensor. Start returns false if the sensor does not answer.
 // rate: how fast the sensor samples, which sets its current and how well it catches taps:

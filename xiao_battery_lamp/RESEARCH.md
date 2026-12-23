@@ -649,6 +649,30 @@ Files `recordings/2026-12-22_glued_head_10taps_52hz.csv` and `..._glued_desk_11k
 - Detect the XIAO's own USB (the USB-to-serial chip is only powered from USB and should hold the console RX line, PA09, high; to be verified on the lamp). While it is plugged in: no battery reports (hold the last value), Basic PowerSource = mains, and a "USB power" flag readable over Zigbee, as a binary sensor in the quirk. The base charger is left alone: values during charging are skewed anyway (user).
 - Smooth the battery percentage (see above).
 
+## Version `0x00000012`: USB detection, mains while on USB, battery level from the highest readings (2026-12-23). Built and reviewed, NOT on the lamp yet
+
+**Why the battery level jumped.** Reads of the cell voltage 50 minutes after the light test: 3957, 3976, 3975, 3937, 3979 mV, each already the mean of eight. Three agree within 4 mV, two are 20 and 40 mV low. Low readings are never matched by high ones. Likely cause (not proven): current through the lamp's wiring while the radio sends pulls the voltage at the board down, the same resistance that gives 200 mV of sag with the LEDs on; a read over Zigbee comes with radio activity. So the best estimate is the highest reading, not the mean.
+
+**What the version does:**
+- `lamp_hw_usb_present()`: the console receive line (PA09) is switched on with a pull-down for 200 us once a minute and read. The XIAO's USB-to-serial chip is only powered from USB and should hold the line high. **Not verified on hardware.** A bench build always reads "USB" (the console's pull-up), so this can only be tried with a battery build.
+- While USB is in, and for 5 minutes after: no battery level updates and no hourly battery report; Basic PowerSource = mains (0x01), otherwise battery (0x03); attribute 0xFFD6 on 0xFCC0 (`lamp_usb_power`, a "USB power" binary sensor in the quirk) is reported on change and every hour. Only the XIAO's own socket: the base charger is not seen and left alone (user's decision).
+- Battery: each minute's reading is the highest of four taken 5 ms apart; the level for the hub is the highest of the last five minutes with the light off and USB out (at least three). The hourly report waits for a level from the current stretch at rest, so nothing from before the light or USB was on goes out. 0xFFD5 returns the settled value. No repeated writes at 0 % or 100 %.
+- The low-battery cutoff uses the highest-of-four reading too.
+
+**Fourth review (this change only).** Nothing found that can hang, loop, block an update or drain the cell. Findings:
+
+| Finding | Status |
+|---|---|
+| After USB (or the light) the old level was sent at once and the hourly timer reset, so the hub could be wrong for up to an hour | Fixed (`battery_level_fresh`) |
+| The USB state was sent once on change and could be lost (not joined, message lost) | Fixed: sent again every hour and as soon as the lamp is on the network |
+| At 0 % or 100 % the attributes were written every minute; with the stack's default reporting that is a report a minute (was there before) | Fixed |
+| A false "USB present" cannot be ruled out without hardware; it would stop battery levels and show mains, nothing else; way out is another update | Open: to be checked on the lamp |
+| Bench build always reads "USB" | Noted in the code |
+| If the quirk with the new sensor is loaded while the lamp still runs 0x11, the read of 0xFFD6 fails and the entity may stay missing | Order: update the lamp first, then the quirk |
+| Cutoff at partial brightness comes a little later than before (the highest of four leans to the unloaded value); never later than a true 3.2 V if readings are only ever low | Accepted |
+
+**Not tested:** everything in this version; it has not run on hardware.
+
 ## Next steps
 
 1. Record taps and bumps on the assembled lamp, write the offline simulator of the tap detector and validate it against the marks, expose the remaining sensor parameters (timing windows, axis mask).

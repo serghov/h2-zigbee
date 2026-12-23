@@ -98,6 +98,23 @@ uint32_t lamp_hw_battery_mv(void)
   return raw * 2u * 2420u / 4095u;                            // the divider halves the cell voltage
 }
 
+bool lamp_hw_usb_present(void)
+{
+#if H2_BENCH
+  // The console uses the pin as its input (with a pull-up), so off USB this reads high as
+  // well: a bench build always says "USB". The detection can only be tried on a battery build.
+  return GPIO_PinInGet(LAMP_CONSOLE_RX_PORT, LAMP_CONSOLE_RX_PIN) != 0;
+#else
+  // The pin is off to save power. Switch it on with a pull-down for a moment: an unpowered
+  // USB chip lets it fall, a powered one holds it up.
+  GPIO_PinModeSet(LAMP_CONSOLE_RX_PORT, LAMP_CONSOLE_RX_PIN, gpioModeInputPull, 0);
+  sl_udelay_wait(200);
+  bool high = GPIO_PinInGet(LAMP_CONSOLE_RX_PORT, LAMP_CONSOLE_RX_PIN) != 0;
+  GPIO_PinModeSet(LAMP_CONSOLE_RX_PORT, LAMP_CONSOLE_RX_PIN, gpioModeDisabled, 0);
+  return high;
+#endif
+}
+
 // ---------------------------------------------------------------- motion sensor
 // Set while a transfer runs, so the tap check in the timer interrupt does not start one in
 // the middle of another.
