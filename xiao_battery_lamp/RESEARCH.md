@@ -694,6 +694,10 @@ Files `recordings/2026-12-22_glued_head_10taps_52hz.csv` and `..._glued_desk_11k
 
 **First results for `0x12` on USB:** the hub received "USB power 1" 5 s after the start; Basic PowerSource reads mains; the battery level in Home Assistant stays at the last value (82.5 %); `lamp_tap_filter` running, no faults. Still to check: unplugged (USB power off, battery level back after about 8 minutes).
 
+**Unplugged (2026-12-23 19:50 UTC):** taking the USB out restarted the lamp (the XIAO had been fed from it). "USB power" went off at 19:50:15, PowerSource back to battery, and about three minutes after the start a level arrived (83 %, was 82.5 % before). So after a restart the wait is the three minutes of the window, not the five of the USB settle time, because the settle time is not kept across a restart.
+**Defect found:** until the first level exists the battery attributes are 0, and a read in that time gives 0 %. The battery logger did exactly that 43 s after the restart and Home Assistant showed 0 % for three minutes (the user saw it). To fix: set the attributes to "unknown" (0xFF) at start. Needs a build flashed over USB.
+**Second overnight log started** (`recordings/2026-12-23_overnight_battery_log_fw12.csv`, a line per 10 minutes), now with the settled voltage of `0x12`.
+
 ## Next steps
 
 1. Record taps and bumps on the assembled lamp, write the offline simulator of the tap detector and validate it against the marks, expose the remaining sensor parameters (timing windows, axis mask).
