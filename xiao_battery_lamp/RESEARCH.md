@@ -639,6 +639,12 @@ Files `recordings/2026-12-22_glued_head_10taps_52hz.csv` and `..._glued_desk_11k
 - With the firmware's generic curve (0.15 % per mV here) that is about 0.4 % of 1200 mAh, 5 mAh, an average of about 0.2 mA (0.1 to 0.4 with the uncertainty of the trend). Consistent with the meter readings (0.12 to 0.3 mA); a consistency check, not a measurement: the curve is not calibrated for this cell and the logger's reads add a little.
 - **The standard battery percentage is noisy:** 118 of the 128 direct reads gave 84.5 or 85 %, the other ten 71.5 to 81.5 %. Those are single low voltage readings (the attribute is set from one reading a minute); they reached the hub as reports and showed as dips in the Home Assistant graph (the user saw 79 %).
 
+**Light on for 48.6 minutes (2026-12-23 17:10:10 to 17:58:45 UTC, full brightness, warm = amber LEDs only; `recordings/2026-12-23_light_on_battery_log.csv`, a line every 2 minutes):**
+- Under load the reading was 3785 mV at the start and about 3755 mV at the end: **the cell reads about 200 mV lower as soon as the light is on** (3988 mV five minutes before). That is a lot for this current; the wires through the neck and the switch are the suspects. It matters for the low-battery cutoff, which is measured under load.
+- At rest again: 3954 mV after one minute, 3968 to 3977 mV from 3 to 20 minutes after (mean of the last five lines 3974 mV), against about 3990 mV before. **Drop about 16 mV.**
+- With the generic curve that is about 2.5 % of 1200 mAh, 30 mAh, or roughly 37 mA for the amber channel at full. A rough figure: the curve is not this cell's, and the cell may still have been recovering. A meter reading at full warm would settle it (the 128 mA measured earlier was "100 %" with the colour not noted).
+- The percentage reported to the hub stayed at 85 % while the light was on (no updates with the LEDs lit, as designed) and read 79.5 to 81.5 % afterwards.
+
 **Decided with the user for the next update (after the overnight log), not built yet:**
 - Detect the XIAO's own USB (the USB-to-serial chip is only powered from USB and should hold the console RX line, PA09, high; to be verified on the lamp). While it is plugged in: no battery reports (hold the last value), Basic PowerSource = mains, and a "USB power" flag readable over Zigbee, as a binary sensor in the quirk. The base charger is left alone: values during charging are skewed anyway (user).
 - Smooth the battery percentage (see above).
