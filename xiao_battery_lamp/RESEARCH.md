@@ -633,6 +633,12 @@ Files `recordings/2026-12-22_glued_head_10taps_52hz.csv` and `..._glued_desk_11k
 - **Overnight log:** `tools/battery_log.sh` writes `recordings/2026-12-22_overnight_battery_log.csv`, one line per 10 minutes (cell mV, standard battery attributes, uptime, light state, link). What it can show: at the measured idle current (0.12 to 0.3 mA) ten hours are 2 to 3 mAh of 1200, a millivolt or two, less than the scatter of one reading. So it cannot give a consumption figure; it shows whether something is badly wrong (a few mA would be several percent) and whether the lamp restarted (uptime).
 - Two compiler warnings in the battery build (unused variables that only the bench build prints): harmless, not cleaned up.
 
+**Result of the log (lamp 1 closed, light off the whole time, 2026-12-22 19:48 to 2026-12-23 17:05 UTC, 21.3 h, 128 lines, none missing):**
+- Cell voltage (mean of 8 readings per line): 3971 to 4000 mV, scatter about 6 mV around the fitted line, **trend -0.13 +- 0.09 mV per hour**, about 3 mV in all.
+- No restart (uptime unbroken), signal -61 to -63 dBm.
+- With the firmware's generic curve (0.15 % per mV here) that is about 0.4 % of 1200 mAh, 5 mAh, an average of about 0.2 mA (0.1 to 0.4 with the uncertainty of the trend). Consistent with the meter readings (0.12 to 0.3 mA); a consistency check, not a measurement: the curve is not calibrated for this cell and the logger's reads add a little.
+- **The standard battery percentage is noisy:** 118 of the 128 direct reads gave 84.5 or 85 %, the other ten 71.5 to 81.5 %. Those are single low voltage readings (the attribute is set from one reading a minute); they reached the hub as reports and showed as dips in the Home Assistant graph (the user saw 79 %).
+
 **Decided with the user for the next update (after the overnight log), not built yet:**
 - Detect the XIAO's own USB (the USB-to-serial chip is only powered from USB and should hold the console RX line, PA09, high; to be verified on the lamp). While it is plugged in: no battery reports (hold the last value), Basic PowerSource = mains, and a "USB power" flag readable over Zigbee, as a binary sensor in the quirk. The base charger is left alone: values during charging are skewed anyway (user).
 - Smooth the battery percentage (see above).
