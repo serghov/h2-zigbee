@@ -698,6 +698,12 @@ Files `recordings/2026-12-22_glued_head_10taps_52hz.csv` and `..._glued_desk_11k
 **Defect found:** until the first level exists the battery attributes are 0, and a read in that time gives 0 %. The battery logger did exactly that 43 s after the restart and Home Assistant showed 0 % for three minutes (the user saw it). To fix: set the attributes to "unknown" (0xFF) at start. Needs a build flashed over USB.
 **Second overnight log started** (`recordings/2026-12-23_overnight_battery_log_fw12.csv`, a line per 10 minutes), now with the settled voltage of `0x12`.
 
+**Result after 10.9 hours (to 2026-12-24 06:54 UTC; 66 lines after the first, none missing; light off, USB out):**
+- Settled voltage 3985 to 3990 mV, scatter 1.4 mV (the night before, with the mean of eight: 6.4 mV). Standard battery level 82.5 % in every line and one single state in Home Assistant's history for the whole night (the night before: 10 of 128 reads dipped by up to 13 %). **Taking the highest reading works.**
+- No restart (uptime 11.1 h), signal -54 to -56 dBm.
+- Trend +0.12 +- 0.05 mV per hour, about 1 mV in all: upward, so no consumption figure can be taken from it. Not explained; candidates are recovery after the 49-minute light test a few hours earlier, room temperature, or chance (two standard errors). The first night's trend was the same size the other way. Both nights only say: the idle drain is too small for this method. The meter readings (0.12 to 0.3 mA) stay the best figures.
+- **The user disconnects the cell whenever the XIAO's USB is plugged in** (to avoid feeding back). So on USB the lamp never measures the cell: the 4035 mV read on USB was the XIAO's charger output without a battery, and nothing was charged. (An earlier note in the conversation assumed the cell had been charged a little; it had not.) This also explains the restart at unplugging.
+
 ## Next steps
 
 1. Record taps and bumps on the assembled lamp, write the offline simulator of the tap detector and validate it against the marks, expose the remaining sensor parameters (timing windows, axis mask).
