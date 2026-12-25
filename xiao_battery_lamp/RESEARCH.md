@@ -721,6 +721,37 @@ From the battery log (`recordings/2026-12-23_overnight_battery_log_fw12.csv`, 28
 - Signal at the hub -76 to -80 dBm in the last hours (-55 dBm two days before); whether the lamp was moved is not known.
 - **The snapshots of this day were lost by my mistake**: I cleared the lamp's store before downloading it, when I misread "another long soak" as a request to start a new run. A collector script for long runs was written on that occasion (`tools/snapshot_fetch.sh`: downloads and clears every 10 minutes when there is something); it ran for a few minutes only and collected nothing.
 
+## USB session of 2026-12-25/26: the update path made safe, start-up values, USB detection (versions `0x13` to `0x18`)
+
+Lamp 1 open, on the XIAO's USB with the cell disconnected (the user's practice), console recorded where a bench build ran. Final state: **battery build `0x00000018`, delivered over Zigbee to the lamp running from its cell.**
+
+**The update path. Three faults, all in how the SDK's update client treats what is in storage:**
+
+| Fault | Seen | Now |
+|---|---|---|
+| The client does not check an image's contents (no signature in use) and installs whatever it holds | `0x11` to `0x12`: an image missing its last 282 bytes, refused by the bootloader at every start, restart every 39 s | `sl_zigbee_af_ota_client_bootload_cb` uses `sl_util_af_slot_manager_verify_and_bootload_slot(0)` (the bootloader's own parser); a bad image is erased and the client goes back to asking |
+| It remembers how far a download got in a value that is not reset: the console showed "Last offset downloaded: 0x0002C03E" (180,286) for a file of 178,682 bytes, also during a fresh download. After a restart in mid-download the file counts as complete | the same incident; why that download stopped at 99.84 % is still not known | at the first "network up" after a start, anything stored that is not the running version is dropped (`update_drop_stale_image`: `sl_zigbee_af_ota_storage_clear_temp_data_cb` and `bootloader_eraseStorageSlot`). After that the console shows "Last offset downloaded: 0x00000000". A download cut short by a restart starts again from nothing |
+| It installs any complete stored image whose version differs from the running one, also an older one, after ten unanswered `upgrade_end` | `0x15` flashed over USB was replaced 38 s after its start by the `0x14` left in storage | the same drop at start. (This is what the H2 firmware's erase of the slot at every start is for.) |
+
+Tests:
+- `0x13` (bench) started with the damaged `0x12` image still in storage: "Upgrading anyway", "Beginning image verification", "the downloaded image was not installed (0x1), erasing it", "Querying Next Image". One start, no restart.
+- Update over Zigbee `0x13` (bench) to `0x14` (battery): 15.5 minutes, "Custom verification passed", countdown, verification, installed.
+- `0x16` (bench) flashed with `0x14` in storage: "dropping the stored image 0x00000014 (complete)", "No image found in storage", stayed on `0x16`.
+- **Update over Zigbee `0x17` to `0x18`, both battery builds, lamp on its cell: 15.3 minutes, installed, lamp back with its program, reset history clean.** A first attempt failed at once on the hub ("Update was not successful: FAILURE"): it was started 20 s after the bench Home Assistant was restarted, before the lamp had rejoined. Wait for the lamp before starting an update.
+
+**Start-up values.** Attribute writes in `sl_zigbee_af_main_init_cb` do not stick (the stack sets the start values afterwards): that is why the build marker always read back empty. They are now made in the first status tick (`start_attributes`): the build marker reads "battery" or "bench", and the battery percentage is 0xFF ("unknown", shown as unknown by ZHA) until there is a level. The first level after a start is given at once from one best-of-four reading if the light is off; later ones need the three minutes at rest.
+
+**Safe mode:** a start is healthy after 60 s (was 10 s). Not exercised.
+
+**USB detection: the board gives no sign of USB being plugged in.**
+- The console receive line (PA09) is driven high by the USB chip only while a computer has the serial port open (shown by opening and closing the port: 0, 1, 0). Otherwise it floats: low with a pull-down, high with a pull-up (measured through the debug probe with USB in, and `0x17` on the cell read high with a pull-up too). So plugged in with the port closed looks the same as unplugged. Whether the USB chip is powered when the lamp runs from its cell is not known.
+- The supply voltage is no help: with the cell disconnected the XIAO's charger output wanders (4032, 4113, 4199 mV seen, and one reading taken as "88 %").
+- `0x18` reads the line with a pull-down again: "USB power" means "a computer is using the console". Never on when on the cell (checked: off, PowerSource battery, level 73.5 % three minutes after the update). On USB with the port closed the battery values are wrong until the lamp is back on its cell.
+- A true signal needs hardware: the XIAO's 5 V pin through a divider to a spare input. Offered to the user together with leaving it or dropping the feature; **no decision yet.**
+- Versions in between that were wrong: `0x12` to `0x14` (pull-down, as now, but believed to mean "USB in"), `0x15`/`0x16` (plus the supply voltage), `0x17` (pull-up: "USB" always, so no battery level at all).
+
+**State of lamp 1:** open, on its cell, battery build `0x18`, bench network, `lamp_tap_filter` running, snapshots off (lost with the restarts), battery 73.5 %.
+
 ## Next steps
 
 1. Record taps and bumps on the assembled lamp, write the offline simulator of the tap detector and validate it against the marks, expose the remaining sensor parameters (timing windows, axis mask).

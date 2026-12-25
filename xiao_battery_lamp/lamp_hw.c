@@ -105,12 +105,12 @@ bool lamp_hw_usb_present(void)
   // well: a bench build always says "USB". The detection can only be tried on a battery build.
   return GPIO_PinInGet(LAMP_CONSOLE_RX_PORT, LAMP_CONSOLE_RX_PIN) != 0;
 #else
-  // The pin is off to save power. Switch it on with a pull-up for a moment. Measured through
-  // the debug probe with USB in: the USB chip drives the line high while a computer has the
-  // serial port open and lets it float otherwise (low with a pull-down, high with a pull-up).
-  // With USB out the chip has no supply and its pin holds the line down against the weak
-  // pull-up (to be confirmed on the lamp; see RESEARCH.md).
-  GPIO_PinModeSet(LAMP_CONSOLE_RX_PORT, LAMP_CONSOLE_RX_PIN, gpioModeInputPull, 1);
+  // The pin is off to save power. Switch it on with a pull-down for a moment. Measured:
+  // the USB chip drives the line high only while a computer has the serial port open.
+  // Otherwise the line floats, the same with USB in and with USB out (0x17 read it with a
+  // pull-up and saw "high" on the battery too). So this is "a computer is using the console",
+  // not "USB is plugged in"; the board gives the processor no other sign of USB.
+  GPIO_PinModeSet(LAMP_CONSOLE_RX_PORT, LAMP_CONSOLE_RX_PIN, gpioModeInputPull, 0);
   sl_udelay_wait(200);
   bool high = GPIO_PinInGet(LAMP_CONSOLE_RX_PORT, LAMP_CONSOLE_RX_PIN) != 0;
   GPIO_PinModeSet(LAMP_CONSOLE_RX_PORT, LAMP_CONSOLE_RX_PIN, gpioModeDisabled, 0);
