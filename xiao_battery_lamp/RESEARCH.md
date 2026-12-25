@@ -711,6 +711,16 @@ Files `recordings/2026-12-22_glued_head_10taps_52hz.csv` and `..._glued_desk_11k
 - **Snapshots work** (first use; switched on at 20:23). Five records downloaded at 21:07 (`recordings/2026-12-24_snapshots/`, 10,866 bytes in 57 s): one at 20:26:03 (the user switching off by tap: peak 968 mg, acted) and four between 21:06:46 and 21:06:53 (light on and off again within 6 s; what happened there is not known yet). Each has the samples before the jolt (up to 13.8 s), the detector marks and whether the lamp acted. Mark kind 3 (ignored by the program) has not occurred yet.
 - User's view: apart from tuning the tap detection, the lamp is where it should be. Still open before it is closed for good (all need a flash over USB): check a downloaded image before installing it; battery attributes "unknown" until the first level; safe mode for restart loops slower than 10 s.
 
+## Second day on the desk (2026-12-24 21:10 to 2026-12-25 19:50 UTC, `0x12`, `lamp_tap_filter`, snapshots on)
+
+From the battery log (`recordings/2026-12-23_overnight_battery_log_fw12.csv`, 286 lines in all, ended 19:46), Home Assistant's history and the program's counters:
+- **No restart**: uptime 48 hours at the end.
+- **Light** (the user used the lamp): on 13:57:41 with two more off/on changes within three seconds, off/on again at 14:22 and 14:23, off 14:42:00; on 17:02:41, off 19:20:49. Which of these were intended taps is not known.
+- **Jolts judged by the program: 43 since the start, 32 of them in this second day.** The last one: peak 683 mg, 2 busy samples, ignored. So the filter does reject short knocks.
+- **Battery level reported:** 76.5 % after the first evening, 78.5 % from 02:27 (the cell still recovering five hours after the light; at rest it went from 3946 to 3955 mV), 74.5 % from 14:44 after 45 minutes of light. At 19:50, half an hour after two more hours of light: 3927 mV, the level not yet updated.
+- Signal at the hub -76 to -80 dBm in the last hours (-55 dBm two days before); whether the lamp was moved is not known.
+- **The snapshots of this day were lost by my mistake**: I cleared the lamp's store before downloading it, when I misread "another long soak" as a request to start a new run. A collector script for long runs was written on that occasion (`tools/snapshot_fetch.sh`: downloads and clears every 10 minutes when there is something); it ran for a few minutes only and collected nothing.
+
 ## Next steps
 
 1. Record taps and bumps on the assembled lamp, write the offline simulator of the tap detector and validate it against the marks, expose the remaining sensor parameters (timing windows, axis mask).
