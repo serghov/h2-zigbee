@@ -17,8 +17,9 @@
 #define BOOT_EVENT_DELAY_MS    50
 
 // Safe mode (../common/h2_safe.h): the lamp is switched at its supply all the time, so boots
-// after a power-up do not count towards it, and a start counts as healthy after 10 s.
+// after a power-up do not count towards it. A start counts as healthy after 60 s (it was 10 s
+// until 0x12: the restart loop of the failed update, one restart every 39 s, never counted).
 #define H2_SAFE_POWER_WEIGHT   0
-#define H2_SAFE_HEALTHY_S      10
+#define H2_SAFE_HEALTHY_S      60
 
 #endif // H2_VARIANT_H

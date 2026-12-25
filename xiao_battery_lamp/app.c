@@ -14,9 +14,11 @@
 #include "h2_build.h"
 #include "sl_sleeptimer.h"
 #include "nvm3_default.h"
+#include "btl_interface.h"
+#include "btl_interface_storage.h"
 
 // The OTA build step reads this line (common/create_ota.cmake), hence the shared name.
-#define H2_FIRMWARE_VERSION  0x00000012  // increment for each OTA release
+#define H2_FIRMWARE_VERSION  0x00000017  // increment for each OTA release
 #define LAMP_MANUFACTURER_ID 0x115F      // same as the H2 images, so the same OTA setup serves both
 #define LAMP_IMAGE_TYPE_ID   0x4C50
 
@@ -168,6 +170,7 @@ static uint8_t pattern_len, pattern_pos;
 static void apply_light(void);
 static uint32_t battery_settled_mv(void);
 static uint32_t battery_read_best(void);
+static bool usb_power_state(void);
 
 static void pattern_event_handler(sl_zigbee_af_event_t *event)
 {
@@ -574,7 +577,7 @@ bool h2_rules_zcl_device_attr_get(uint16_t attr_id, uint32_t *value)
     return true;
   }
   if (attr_id == LAMP_ATTR_USB_POWER) {
-    *value = lamp_hw_usb_present() ? 1 : 0;
+    *value = usb_power_state() ? 1 : 0;                      // as of the last check, at most a minute old
     return true;
   }
   if (attr_id != LAMP_ATTR_TAP_SENSOR) return false;
@@ -753,10 +756,40 @@ void sl_zigbee_af_network_steering_complete_cb(sl_status_t status, uint8_t total
   }
 }
 
+// Once per start, before the update client looks at its storage: drop whatever is stored
+// there unless it is the version that is running. The client installs any stored image of
+// another version, also an older one (0x15 flashed over USB was replaced by the 0x14 left in
+// storage, 38 s after the start), and it resumes a download from a position it remembers
+// wrongly (0x11 to 0x12). A download cut short by a restart starts again from nothing; the
+// hub offers the image again.
+static void update_drop_stale_image(void)
+{
+  static bool done;
+  if (done) return;
+  done = true;
+  uint32_t offset = 0, total = 0;
+  sl_zigbee_af_ota_image_id_t stored;
+  memset(&stored, 0, sizeof(stored));
+  sl_zigbee_af_ota_storage_status_t found = sl_zigbee_af_ota_storage_check_temp_data_cb(&offset, &total, &stored);
+  if (found != SL_ZIGBEE_AF_OTA_STORAGE_SUCCESS && found != SL_ZIGBEE_AF_OTA_STORAGE_PARTIAL_FILE_FOUND) {
+    return;                            // nothing stored
+  }
+  if (found == SL_ZIGBEE_AF_OTA_STORAGE_SUCCESS && stored.firmwareVersion == H2_FIRMWARE_VERSION) {
+    return;                            // the image this firmware was installed from: harmless
+  }
+  sl_zigbee_app_debug_println("update: dropping the stored image 0x%08lX (%s)", (unsigned long)stored.firmwareVersion,
+                              found == SL_ZIGBEE_AF_OTA_STORAGE_SUCCESS ? "complete" : "partial");
+  halResetWatchdog();
+  (void)sl_zigbee_af_ota_storage_clear_temp_data_cb();
+  (void)bootloader_eraseStorageSlot(0);
+  halResetWatchdog();
+}
+
 void sl_zigbee_af_stack_status_cb(sl_status_t status)
 {
   sl_zigbee_app_debug_println("stack status 0x%04X", (unsigned)status);
   if (status == SL_STATUS_NETWORK_UP) {
+    update_drop_stale_image();
     sl_zigbee_af_ota_client_start_cb();
   } else if (status == SL_STATUS_NETWORK_DOWN && sl_zigbee_af_network_state() == SL_ZIGBEE_NO_NETWORK) {
     join_deadline = now_ms() + JOIN_WINDOW_MS;       // removed from its network: look for another
@@ -874,13 +907,24 @@ static bool usb_power_send(void)
   return true;
 }
 
+static bool usb_power_state(void) { return usb_power; }
+
 // Once a minute. The state goes to the hub when it changes, and again every hour (also the
 // first time the lamp is on the network): one message can get lost, and the hub has no other
 // way to learn it.
+//
+// The supply voltage is no help here: with USB in and the cell disconnected the XIAO's
+// charger has nothing to hold and its output wanders (4032 to 4199 mV seen), and a full cell
+// on the lamp's own charger reads the same as USB.
+static bool usb_power_now(void)
+{
+  return lamp_hw_usb_present();
+}
+
 static void usb_power_check(void)
 {
   static uint8_t minutes_since_send = 255;                   // due
-  bool now = lamp_hw_usb_present();
+  bool now = usb_power_now();
   if (usb_settle > 0) usb_settle--;
   if (minutes_since_send < 255) minutes_since_send++;
   if (now != usb_power) {
@@ -905,6 +949,7 @@ static void usb_power_check(void)
 #define BATTERY_WINDOW_MIN  3          // this many before a level is given
 static uint16_t battery_window[BATTERY_WINDOW];
 static uint8_t battery_window_n, battery_window_pos;
+static bool battery_first_level_given;  // since the start
 // battery_level_fresh (declared above): the attributes hold a level from the current stretch at rest
 
 static uint32_t battery_read_best(void)
@@ -941,10 +986,15 @@ static void battery_report(uint32_t mv)
   battery_window[battery_window_pos] = (uint16_t)(mv > 65535u ? 65535u : mv);
   battery_window_pos = (uint8_t)((battery_window_pos + 1) % BATTERY_WINDOW);
   if (battery_window_n < BATTERY_WINDOW) battery_window_n++;
-  mv = battery_settled_mv();
-  if (mv == 0) {
+  uint32_t settled = battery_settled_mv();
+  if (settled == 0 && battery_first_level_given) {
     return;                            // not enough minutes at rest yet
   }
+  // The very first level after a start is given at once, from this one reading: until then
+  // the attribute says "unknown", and a lamp that was just switched on should not stay
+  // without a level for minutes.
+  battery_first_level_given = true;
+  if (settled != 0) mv = settled;
   battery_level_fresh = true;          // also when the level below is close enough to the old one to stay
   uint8_t volts = (uint8_t)((mv + 50) / 100);
   uint8_t percent = battery_half_percent(mv);
@@ -989,8 +1039,36 @@ static bool battery_check(void)
 }
 
 // ---------------------------------------------------------------- status
+// Attributes that are set once after a start. Not from the start-up callback: what is written
+// there is replaced by the attributes' start values when the stack sets them up afterwards
+// (the build marker read back empty, and the battery level 0 instead of "unknown").
+static void start_attributes(void)
+{
+  {
+    // Which build this is, readable over Zigbee (Basic cluster, software build id): a bench
+    // build never sleeps deeply and must not be left on a lamp running from its battery.
+#if H2_BENCH
+    static const uint8_t build_id[] = "\x05" "bench";
+#else
+    static const uint8_t build_id[] = "\x07" "battery";
+#endif
+    sl_zigbee_af_write_server_attribute(LAMP_ENDPOINT, ZCL_BASIC_CLUSTER_ID, ZCL_SW_BUILD_ID_ATTRIBUTE_ID,
+                                        (uint8_t *)build_id, ZCL_CHAR_STRING_ATTRIBUTE_TYPE);
+    // No battery level yet: 0xFF is "unknown" in the Zigbee cluster library. Left at its
+    // start value of 0 it read as 0 % until the first level was there.
+    uint8_t unknown = 0xFF;
+    sl_zigbee_af_write_server_attribute(LAMP_ENDPOINT, ZCL_POWER_CONFIG_CLUSTER_ID, ZCL_BATTERY_PERCENTAGE_REMAINING_ATTRIBUTE_ID,
+                                        &unknown, ZCL_INT8U_ATTRIBUTE_TYPE);
+  }
+}
+
 static void status_event_handler(sl_zigbee_af_event_t *event)
 {
+  static bool started;
+  if (!started) {
+    started = true;
+    start_attributes();
+  }
 #if H2_BENCH
   int16_t xyz[3] = { 0, 0, 0 };
   lamp_hw_acceleration_mg(xyz);
@@ -1211,17 +1289,6 @@ void sl_zigbee_af_main_init_cb(void)
   (void)nvm3_readData(nvm3_defaultHandle, NVM3_KEY_LAMP_TAP, &stored_tap, sizeof(stored_tap));
   tap_setting = (stored_tap != 0);
   tap_ready = lamp_hw_tap_start(TAP_THRESHOLD, TAP_RATE);       // also tells whether the sensor is there
-  {
-    // Which build this is, readable over Zigbee (Basic cluster, software build id): a bench
-    // build never sleeps deeply and must not be left on a lamp running from its battery.
-#if H2_BENCH
-    static const uint8_t build_id[] = "\x05" "bench";
-#else
-    static const uint8_t build_id[] = "\x07" "battery";
-#endif
-    sl_zigbee_af_write_server_attribute(LAMP_ENDPOINT, ZCL_BASIC_CLUSTER_ID, ZCL_SW_BUILD_ID_ATTRIBUTE_ID,
-                                        (uint8_t *)build_id, ZCL_CHAR_STRING_ATTRIBUTE_TYPE);
-  }
   sl_zigbee_app_debug_println("\r\nxiao_battery_lamp 0x%08X: battery %lu mV, flash %02X%02X%02X -> %02X%02X%02X, tap sensor %s",
                               H2_FIRMWARE_VERSION, (unsigned long)lamp_hw_battery_mv(),
                               before[0], before[1], before[2], after[0], after[1], after[2], tap_ready ? "ok" : "MISSING");
@@ -1237,10 +1304,23 @@ void sl_zigbee_af_main_init_cb(void)
 }
 
 // ---------------------------------------------------------------- OTA
+// The update client hands over a downloaded image for installing. The client itself does not
+// check the image's contents (no signature in use), and it has taken an incomplete download
+// for a complete one: the bootloader then refused it at every start and the lamp restarted
+// every 39 s (0x11 to 0x12, RESEARCH.md). So the image is checked here first, with the
+// bootloader's own check; a bad one is erased, and the client goes back to asking for one.
 void sl_zigbee_af_ota_client_bootload_cb(const sl_zigbee_af_ota_image_id_t *id)
 {
   (void)id;
-  sl_util_af_slot_manager_boot_slot(0);
+  halResetWatchdog();
+  // Checks the whole image with the bootloader's own parser (its working memory is static in
+  // the slot manager, not on the stack) and, if it is good, restarts into the bootloader.
+  sl_status_t status = sl_util_af_slot_manager_verify_and_bootload_slot(0);
+  // Still here: the image is not valid, or could not be handed over.
+  halResetWatchdog();
+  sl_zigbee_app_debug_println("update: the downloaded image was not installed (0x%lX), erasing it", (unsigned long)status);
+  (void)bootloader_eraseStorageSlot(0);
+  halResetWatchdog();
 }
 
 void sl_zigbee_af_ota_client_version_info_cb(sl_zigbee_af_ota_image_id_t *currentImageInfo, uint16_t *hardwareVersion)
