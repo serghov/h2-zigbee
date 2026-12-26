@@ -3,7 +3,7 @@
 // battery desk lamp, which sleeps and never hears a group message.
 //
 //   upper button   toggles the room light (the relay)
-//   lower button   toggles the night light: on at full brightness with both sets of LEDs, off
+//   lower button   toggles the night light: on in warm light at full brightness, off
 //
 //   upper LED      purple while the room light is on
 //   lower LED      purple while the night light is on
@@ -22,9 +22,9 @@
 #define LED_UPPER    0
 #define LED_LOWER    1
 #define NIGHT_LEVEL  254              // brightness of the night light, 1..254
-#define NIGHT_MIREDS 354              // its colour. On the battery lamp 354 is the middle: white and
-                                      // amber LEDs both fully on, the most light it gives (about
-                                      // 2800 K). 555 = amber only (warmest), 153 = white only.
+#define NIGHT_MIREDS 555              // its colour. On the battery lamp 555 is the warmest: amber
+                                      // LEDs only. 354 is the middle, white and amber both fully
+                                      // on: twice the light, but it looks white. 153 = white only.
 #define NIGHT_MS     0                // switch it off again after this many ms (up to 3600000, an
                                       // hour); 0 = stays on. The battery lamp's own program
                                       // (lamp_night.c) switches it off by itself, so 0 here.
