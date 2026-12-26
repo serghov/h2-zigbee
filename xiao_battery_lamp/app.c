@@ -18,7 +18,7 @@
 #include "btl_interface_storage.h"
 
 // The OTA build step reads this line (common/create_ota.cmake), hence the shared name.
-#define H2_FIRMWARE_VERSION  0x00000018  // increment for each OTA release
+#define H2_FIRMWARE_VERSION  0x00000019  // increment for each OTA release
 #define LAMP_MANUFACTURER_ID 0x115F      // same as the H2 images, so the same OTA setup serves both
 #define LAMP_IMAGE_TYPE_ID   0x4C50
 
