@@ -53,6 +53,10 @@ def _engine_attrs():
         "rules_info": _attr(0xFFC2, t.uint32_t, "r"),
         "rules_fault": _attr(0xFFC3, t.uint32_t, "r"),
         "rules_dropped": _attr(0xFFC4, t.uint32_t, "r"),
+        # The device's binding table (common/h2_rules.h): counts, and one entry at a time
+        "rules_bindings": _attr(0xFFC5, t.uint32_t),
+        "rules_binding_a": _attr(0xFFC6, t.uint32_t, "r"),
+        "rules_binding_b": _attr(0xFFC7, t.uint32_t, "r"),
         "rule_trigger": _attr(0xFFB0, t.uint32_t, "w"),
         # Boot diagnostics, answered in safe mode too (common/h2_safe.h)
         "boot_diag": _attr(0xFFF4, HexBytes, "r"),

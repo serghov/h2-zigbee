@@ -131,6 +131,14 @@ void h2_rules_print_info(void);
 #define H2_RULES_ATTR_VAR0      0xFFA0
 #define H2_RULES_ATTR_TRIGGER   0xFFB0
 #define H2_RULES_ATTR_DROPPED   0xFFC4
+// BINDINGS uint32, read: the binding table. (size << 24) | (unicast entries to the hub << 16)
+//          | (unicast entries to other devices << 8) | group entries. Write: the index of
+//          the entry the next two attributes show.
+// BINDING  uint32, read: (local endpoint << 24) | (remote endpoint << 16) | cluster.
+// +1       uint32, read: (type << 24) | the low three bytes of the long address (or the
+//          group number). Type 0 = unused, 1 = unicast, 3 = group. 0xFFFFFFFF = no such entry.
+#define H2_RULES_ATTR_BINDINGS  0xFFC5
+#define H2_RULES_ATTR_BINDING   0xFFC6
 #define H2_RULES_ATTR_CONTROL   0xFFC0
 #define H2_RULES_ATTR_DATA      0xFFC1
 #define H2_RULES_ATTR_INFO      0xFFC2

@@ -793,3 +793,11 @@ Tests:
 - Seeed blog, Arduino core 5.0 with Zigbee for XIAO MG24: <https://www.seeedstudio.com/blog/2026/09/20/xiao-mg24-sense-expanded-matter-and-zigbee-supports-with-silicon-labs-arduino-core-5-0/>
 - Zephyr board page for XIAO MG24: <https://docs.zephyrproject.org/latest/boards/seeed/xiao_mg24/doc/index.html>
 - Aqara H2 project log: `../../RESEARCH.md`
+
+## First run-down and first charge (2026-12-26)
+
+- **Run down in a day of bench work.** 3916 mV in the morning; after two over-the-air updates (about 16 minutes each) and a few hundred test commands the cell read 3353 mV at rest, 5.5 %. The light stayed dark while the lamp went on answering and reporting "on" (low-battery guard, as designed). To the user it looked like a dead switch: **the lamp reports "on" while the guard holds the light off. Open.**
+- **The base does not charge from a USB-C port with a C-to-C cable.** Plugged into a computer that way, the cell fell from 3388 to 3328 mV in eight minutes. On the base board no resistor reads 5.1 kΩ (`R1`, `R2` "152", `R3`, `R4` "101"), so the socket's configuration pins are most likely unconnected and a USB-C source supplies nothing. Read from photos, not measured.
+- **With an A-to-C cable from a USB-A port it charges, with the base switch on:** 3870, 3882, 3941 mV over two and a half minutes, lamp on the network. So the charger is on the cell side of the switch, or at least works with it closed.
+- The reading under charge is the charger's terminal voltage, not the state of charge. The reported percentage was still 5.5 at that point.
+

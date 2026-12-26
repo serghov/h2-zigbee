@@ -1,5 +1,5 @@
 """Upload a compiled rule program through ZHA (runs inside the Home Assistant container).
-usage: rules_zha.py <ieee> info | erase | load <file.bpf> | download <file.bpf> | wall 0|1   (wall: both relays in one message, a trial)
+usage: rules_zha.py <ieee> info | erase | load <file.bpf> | download <file.bpf> | bindings | wall 0|1   (wall: both relays in one message, a trial)
 Needs the h2-zigbee quirk (attributes rules_control/rules_data/rules_info/rules_fault)."""
 import asyncio, aiohttp, json, os, sys, time
 # HA_URL / HA_TOKEN in the environment select another Home Assistant than the local one.
@@ -53,6 +53,10 @@ async def main():
             rec = await read(0xFFCA)
             if d is not None:
                 print('dropped: %d; settings store in use: %s' % (d & 0xFFFF, '%d bytes' % (d >> 16) if d >> 16 else 'not reported (firmware before 0x87)'))
+            b = await read(0xFFC5)
+            if b is not None:
+                print('bindings: %d of %d entries: %d to the hub, %d to other devices, %d to groups'
+                      % (((b >> 16) & 0xFF) + ((b >> 8) & 0xFF) + (b & 0xFF), b >> 24, (b >> 16) & 0xFF, (b >> 8) & 0xFF, b & 0xFF))
             if l is not None:
                 fl = (l >> 8) & 0xFF
                 print('relay link: answered %d, unanswered %d, last %s after %d tries, status %d%s' % ((l >> 16) & 0xFF, l >> 24,
@@ -84,6 +88,22 @@ async def main():
                 sys.exit('checksum mismatch: read %04x, device says %04x' % (crc16(blob), crc))
             open(sys.argv[3], 'wb').write(blob)
             print('%d bytes read back, checksum %04x matches' % (len(blob), crc))
+        elif mode == 'bindings':
+            b = await read(0xFFC5)
+            if b is None:
+                sys.exit('this firmware does not show its binding table')
+            print('%d entries in the table; %d to the hub, %d to other devices, %d to groups'
+                  % (b >> 24, (b >> 16) & 0xFF, (b >> 8) & 0xFF, b & 0xFF))
+            for i in range(b >> 24):
+                if not await write(0xFFC5, i):
+                    sys.exit('could not select entry %d' % i)
+                x, y = await read(0xFFC6), await read(0xFFC7)
+                if x is None or y is None or y == 0xFFFFFFFF or (y >> 24) == 0:
+                    continue
+                kind = {1: 'device', 3: 'group'}.get(y >> 24, 'type %d' % (y >> 24))
+                to = ('group 0x%04x' % (y & 0xFFFF)) if (y >> 24) == 3 else \
+                     ('..:%02x:%02x:%02x endpoint %d' % ((y >> 16) & 0xFF, (y >> 8) & 0xFF, y & 0xFF, (x >> 16) & 0xFF))
+                print('%2d  from endpoint %3d  cluster 0x%04x  to %s %s' % (i, x >> 24, x & 0xFFFF, kind, to))
         elif mode == 'wall':
             print('wall:', 'ok' if await write(CONTROL, (4 << 24) | int(sys.argv[3])) else 'FAILED'); await show()
         elif mode == 'erase':

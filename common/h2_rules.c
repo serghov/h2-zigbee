@@ -106,7 +106,7 @@ static uint32_t peer_heard[PEERS];     // when it last sent anything we watch
 static bool     timer_reaction[H2_RULES_TIMERS];   // the timer was started while reacting
 static sl_zigbee_af_event_t peer_age_event;
 static uint8_t  found_mask;            // devices the program has not been told about yet
-// Devices the hub has bound this one to (a unicast binding from the control endpoint, made
+// Devices the hub has bound this one to (a unicast binding of a light-control cluster, made
 // with the hub's ordinary "bind" function) are known to the program from the start, without
 // having to be heard first. That is the way to a device that never answers a group read:
 // a sleepy one, such as the battery lamp. They are not dropped for being silent; they go
@@ -719,11 +719,15 @@ static bool bound_addr_find(const uint8_t *eui, uint16_t *node)
   return false;
 }
 
-// Is this one of our bindings to a device (from the control endpoint, not to the hub)?
+// Is this one of our bindings to a device? That is a unicast binding of a light-control
+// cluster (on/off, level, colour) to something other than the hub. The local endpoint does
+// not matter: the hub's "bind" uses whichever endpoint has the cluster as an output (the
+// control endpoints 11 and 12 on a switch), and the program is not tied to one button.
 static bool bound_entry(uint8_t i, sl_zigbee_binding_table_entry_t *e, const uint8_t *hub)
 {
   return sl_zigbee_get_binding(i, e) == SL_STATUS_OK && e->type == SL_ZIGBEE_UNICAST_BINDING
-         && e->local == h2_rules_host_source_endpoint() && memcmp(e->identifier, hub, 8) != 0;
+         && (e->clusterId == 0x0006 || e->clusterId == 0x0008 || e->clusterId == 0x0300)
+         && memcmp(e->identifier, hub, 8) != 0;
 }
 
 // Look through the binding table for devices the hub bound this one to (see peer_bound).
@@ -971,6 +975,35 @@ void h2_rules_incoming(uint16_t source_node, uint8_t source_endpoint, uint16_t c
     if (is_signed && size < 4 && (raw & (1UL << (8 * size - 1)))) raw |= 0xFFFFFFFFUL << (8 * size);
     remote_value(source_node, source_endpoint, cmd == 0x01, cluster, attr, (int32_t)raw);
   }
+}
+
+// The binding table, for the BINDINGS and BINDING attributes: a plate's table (32 entries)
+// has been found full, so that the hub's next bind was refused, with no way to see what
+// was in it.
+static uint8_t binding_cursor;
+static uint32_t bindings_count(void)
+{
+  sl_zigbee_current_security_state_t sec;
+  bool have_hub = sl_zigbee_get_current_security_state(&sec) == SL_STATUS_OK;
+  uint8_t hub = 0, others = 0, groups = 0;
+  for (uint8_t i = 0; i < SL_ZIGBEE_BINDING_TABLE_SIZE; i++) {
+    sl_zigbee_binding_table_entry_t e;
+    if (sl_zigbee_get_binding(i, &e) != SL_STATUS_OK || e.type == SL_ZIGBEE_UNUSED_BINDING) continue;
+    if (e.type != SL_ZIGBEE_UNICAST_BINDING) groups++;
+    else if (have_hub && memcmp(e.identifier, sec.trustCenterLongAddress, 8) == 0) hub++;
+    else others++;
+  }
+  return ((uint32_t)SL_ZIGBEE_BINDING_TABLE_SIZE << 24) | ((uint32_t)hub << 16) | ((uint32_t)others << 8) | groups;
+}
+
+// One entry, chosen by writing its index to BINDINGS: two numbers.
+static uint32_t binding_entry(bool second)
+{
+  sl_zigbee_binding_table_entry_t e;
+  if (binding_cursor >= SL_ZIGBEE_BINDING_TABLE_SIZE
+      || sl_zigbee_get_binding(binding_cursor, &e) != SL_STATUS_OK) return 0xFFFFFFFF;
+  if (!second) return ((uint32_t)e.local << 24) | ((uint32_t)e.remote << 16) | e.clusterId;
+  return ((uint32_t)e.type << 24) | ((uint32_t)e.identifier[2] << 16) | ((uint32_t)e.identifier[1] << 8) | e.identifier[0];
 }
 
 static void boot_handler(sl_zigbee_af_event_t *event)
@@ -1260,6 +1293,13 @@ bool h2_rules_attr_get(uint16_t attr_id, uint32_t *value)
       *value = ((used > 0xFFFF ? 0xFFFFu : used) << 16) | (stat_dropped > 0xFFFF ? 0xFFFFu : stat_dropped);
       return true;
     }
+    case H2_RULES_ATTR_BINDINGS:
+      *value = bindings_count();
+      return true;
+    case H2_RULES_ATTR_BINDING:
+    case H2_RULES_ATTR_BINDING + 1:
+      *value = binding_entry(attr_id != H2_RULES_ATTR_BINDING);
+      return true;
     case H2_RULES_ATTR_FAULT:
       *value = ((uint32_t)last_fault << 24) | ((stat_faults > 255 ? 255u : stat_faults) << 16)
              | (last_fault_pc & 0xFFFF);
@@ -1279,7 +1319,15 @@ bool h2_rules_attr_write(uint16_t attr_id, uint8_t zcl_type, const uint8_t *data
 {
   *ok = false;
   if (attr_id == H2_RULES_ATTR_INFO || attr_id == H2_RULES_ATTR_FAULT
-      || attr_id == H2_RULES_ATTR_DROPPED) return true;   // read only
+      || attr_id == H2_RULES_ATTR_DROPPED || attr_id == H2_RULES_ATTR_BINDING
+      || attr_id == H2_RULES_ATTR_BINDING + 1) return true;   // read only
+  if (attr_id == H2_RULES_ATTR_BINDINGS) {              // which entry BINDING shows
+    if (length >= 1) {
+      binding_cursor = data[0];
+      *ok = true;
+    }
+    return true;
+  }
 
   if (attr_id == H2_RULES_ATTR_TRIGGER
       || (attr_id >= H2_RULES_ATTR_VAR0 && attr_id < H2_RULES_ATTR_VAR0 + H2_RULES_VARS)) {
