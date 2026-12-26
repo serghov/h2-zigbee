@@ -106,6 +106,21 @@ static uint32_t peer_heard[PEERS];     // when it last sent anything we watch
 static bool     timer_reaction[H2_RULES_TIMERS];   // the timer was started while reacting
 static sl_zigbee_af_event_t peer_age_event;
 static uint8_t  found_mask;            // devices the program has not been told about yet
+// Devices the hub has bound this one to (a unicast binding from the control endpoint, made
+// with the hub's ordinary "bind" function) are known to the program from the start, without
+// having to be heard first. That is the way to a device that never answers a group read:
+// a sleepy one, such as the battery lamp. They are not dropped for being silent; they go
+// when the binding goes. Plates only: on a battery device the periodic look at the binding
+// table would cost sleep for nothing.
+static bool     peer_bound[PEERS];
+#if H2_HAS_WALL_MODULE
+#define BOUND_PEERS        1
+#else
+#define BOUND_PEERS        0
+#endif
+#define BOUND_SCAN_MS      30000
+#define BOUND_FIRST_MS     1500        // after the program's start-up event
+static sl_zigbee_af_event_t bound_event;
 
 // Binding on request of the program (helper report_here): a device is asked to report a
 // cluster to this one from then on (a ZDO bind), so nobody has to set up bindings on the
@@ -614,6 +629,7 @@ static void peer_drop(uint8_t p)
 {
   if (!peer_used[p]) return;
   peer_used[p] = false;
+  peer_bound[p] = false;
   memset(&peer_bind[p], 0, sizeof(peer_bind[p]));
   memset(remote_slot[p], 0, sizeof(remote_slot[p]));
   (void)run_event((uint8_t)(H2_RULES_SRC_REMOTE0 + p), H2_RULES_EV_LOST, 0, 0, 0, true);
@@ -641,10 +657,74 @@ static void peer_age_handler(sl_zigbee_af_event_t *event)
   bool any = false;
   for (uint8_t p = 0; p < PEERS; p++) {
     if (!peer_used[p]) continue;
-    if (now - peer_heard[p] >= PEER_SILENT_MS) peer_drop(p);
+    if (!peer_bound[p] && now - peer_heard[p] >= PEER_SILENT_MS) peer_drop(p);
     else any = true;
   }
   if (any) sl_zigbee_af_event_set_delay_ms(&peer_age_event, PEER_AGE_CHECK_MS);
+}
+
+// Look through the binding table for devices the hub bound this one to (see peer_bound).
+static void bound_handler(sl_zigbee_af_event_t *event)
+{
+  sl_zigbee_af_event_set_inactive(event);
+  if (!BOUND_PEERS || !active) return;
+  sl_zigbee_af_event_set_delay_ms(&bound_event, BOUND_SCAN_MS);
+  if (sl_zigbee_af_network_state() != SL_ZIGBEE_JOINED_NETWORK) return;
+
+  uint8_t local = h2_rules_host_source_endpoint();
+  bool still[PEERS] = { false };
+  for (uint8_t i = 0; i < SL_ZIGBEE_BINDING_TABLE_SIZE; i++) {
+    sl_zigbee_binding_table_entry_t e;
+    if (sl_zigbee_get_binding(i, &e) != SL_STATUS_OK
+        || e.type != SL_ZIGBEE_UNICAST_BINDING || e.local != local) {
+      continue;
+    }
+    uint8_t p;
+    for (p = 0; p < PEERS; p++) {                    // one entry per cluster: the device once
+      if (peer_used[p] && peer_bind[p].have_eui && memcmp(peer_bind[p].eui, e.identifier, 8) == 0) break;
+    }
+    sl_802154_short_addr_t node;
+    if (sl_zigbee_lookup_node_id_by_eui64(e.identifier, &node) != SL_STATUS_OK) {
+      // Not in the address tables yet: ask the network; the next look will find it.
+      if (p == PEERS) (void)sl_zigbee_network_address_request(e.identifier, false, 0);
+      else still[p] = true;
+      continue;
+    }
+    if (node == 0x0000) continue;                    // the hub itself
+    if (p == PEERS) {
+      for (p = 0; p < PEERS; p++) {                  // heard before, by its short address only?
+        if (peer_used[p] && peer_node[p] == node) break;
+      }
+    }
+    if (p == PEERS) {
+      for (p = 0; p < PEERS; p++) {
+        if (!peer_used[p]) break;
+      }
+      if (p == PEERS) {                              // table full
+        stat_dropped++;
+        continue;
+      }
+      peer_used[p] = true;
+      peer_endpoint[p] = e.remote;
+      memset(&peer_bind[p], 0, sizeof(peer_bind[p]));
+      memset(remote_slot[p], 0, sizeof(remote_slot[p]));
+      found_mask |= (uint8_t)(1u << p);
+      if (!sl_zigbee_af_event_is_scheduled(&remote_event)) sl_zigbee_af_event_set_active(&remote_event);
+      if (!sl_zigbee_af_event_is_scheduled(&peer_age_event)) {
+        sl_zigbee_af_event_set_delay_ms(&peer_age_event, PEER_AGE_CHECK_MS);
+      }
+      sl_zigbee_app_debug_println("Rules: device %d is bound node 0x%04X", p, node);
+    }
+    peer_node[p] = node;                             // also when it came back under a new address
+    memcpy(peer_bind[p].eui, e.identifier, 8);
+    peer_bind[p].have_eui = true;
+    peer_heard[p] = halCommonGetInt32uMillisecondTick();
+    peer_bound[p] = true;
+    still[p] = true;
+  }
+  for (uint8_t p = 0; p < PEERS; p++) {              // binding removed: an ordinary device again
+    if (peer_bound[p] && !still[p]) peer_bound[p] = false;
+  }
 }
 
 // One step of self-binding per pass: find the device's long address, then send one bind
@@ -794,6 +874,7 @@ static void boot_handler(sl_zigbee_af_event_t *event)
 {
   sl_zigbee_af_event_set_inactive(event);
   (void)h2_rules_event(H2_RULES_SRC_SYSTEM, H2_RULES_EV_BOOT, 0);
+  if (BOUND_PEERS) sl_zigbee_af_event_set_delay_ms(&bound_event, BOUND_FIRST_MS);
 }
 
 static void stop_program(void)
@@ -808,6 +889,7 @@ static void stop_program(void)
   ext_count = 0;
   watch_count = 0;
   memset(peer_used, 0, sizeof(peer_used));
+  memset(peer_bound, 0, sizeof(peer_bound));
   memset(peer_bind, 0, sizeof(peer_bind));
   memset(timer_reaction, 0, sizeof(timer_reaction));
   found_mask = 0;
@@ -1019,6 +1101,7 @@ void h2_rules_init(bool safe_mode)
   sl_zigbee_af_event_init(&ext_event, ext_handler);
   sl_zigbee_af_event_init(&remote_event, remote_handler);
   sl_zigbee_af_event_init(&bind_event, bind_handler);
+  sl_zigbee_af_event_init(&bound_event, bound_handler);
   sl_zigbee_af_event_init(&peer_age_event, peer_age_handler);
 
   if (safe_mode) {

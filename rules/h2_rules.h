@@ -90,6 +90,10 @@ struct h2_event {
 // 0xFFB0 raises H2_EV_TRIGGER. Radio messages sent while handling these two events come
 // from a small allowance (about 4 per 10 s); use them to update state and LEDs, not to
 // send commands.
+// A device that the hub has bound this switch to (the hub's ordinary "bind" between the two
+// devices) is known from the start: it shows up as H2_EV_FOUND shortly after H2_EV_BOOT
+// without having to answer anything. Use this for devices that never hear a group message,
+// such as a battery device that sleeps. (Firmware 0x8E / 0x62 or later, plates only.)
 // State of other devices. group_read() asks all members of a group for a value. Each
 // device that answers shows up as H2_EV_FOUND; report_here() then asks it to send its
 // changes of a cluster to this switch from then on, so the lamps keep the switch informed
