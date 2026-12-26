@@ -28,9 +28,14 @@ static __attribute__((noinline)) void show(void)
   led_set(0, on ? 255 : 0, on ? 255 : 0);
 }
 
+// The program takes its own command as the new state straight away; the lamps' reports
+// correct it afterwards. So the button still alternates when a lamp cannot report here.
 static __attribute__((noinline)) void lamps(long on)
 {
-  each_send(var_get(VAR_KNOWN), CL_ON_OFF, on ? CMD_ON : CMD_OFF, 0, 0);
+  long known = var_get(VAR_KNOWN);
+  each_send(known, CL_ON_OFF, on ? CMD_ON : CMD_OFF, 0, 0);
+  var_set(VAR_ON_MASK, on ? known : 0);
+  show();
 }
 
 int on_event(struct h2_event *ev)
@@ -51,7 +56,7 @@ int on_event(struct h2_event *ev)
   }
 
   if (ev->source == H2_SRC_SYSTEM && ev->type == H2_EV_VAR && ev->value == VAR_ON) {
-    lamps(var_get(VAR_ON));           // the lamps' reports then settle the variable
+    lamps(var_get(VAR_ON));
     return 1;
   }
 
