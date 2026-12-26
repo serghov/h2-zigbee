@@ -3,7 +3,8 @@
 // battery desk lamp, which sleeps and never hears a group message.
 //
 //   upper button   toggles the room light (the relay)
-//   lower button   toggles the night light: on in warm light at a low brightness, off
+//   lower button   toggles the night light: on in warm light, off. Switched on from here
+//                  (or through the public variable) it goes off by itself after an hour.
 //
 //   upper LED      purple while the room light is on
 //   lower LED      purple while the night light is on
@@ -19,8 +20,11 @@
 #define LOWER        H2_SRC_BUTTON(1)
 #define LED_UPPER    0
 #define LED_LOWER    1
-#define NIGHT_LEVEL  76               // brightness of the night light, 1..254 (76 = 30 %)
+#define NIGHT_LEVEL  254              // brightness of the night light, 1..254
 #define NIGHT_MIREDS 555              // its colour: 555 = the lamp's warmest (amber LEDs only)
+#define NIGHT_MS     3600000          // it switches itself off after this long (60 minutes, the
+                                      // longest a timer runs); 0 = stays on
+#define TIMER_NIGHT  0
 #define VAR_ON       0                // public: 1 while the night light is on
 #define VAR_ON_MASK  1                // one bit per lamp that is on
 #define VAR_KNOWN    2                // one bit per lamp that is known
@@ -52,8 +56,10 @@ static __attribute__((noinline)) void night_light(long on)
     p[2] = 0;
     p[3] = 0;
     each_send(known, CL_COLOUR, CMD_COLOUR_TEMP, p, 4);
+    if (NIGHT_MS) timer_start(TIMER_NIGHT, NIGHT_MS);
   } else {
     each_send(known, CL_ON_OFF, CMD_OFF, 0, 0);
+    timer_stop(TIMER_NIGHT);
   }
   var_set(VAR_ON_MASK, on ? known : 0);
   show();
@@ -78,6 +84,12 @@ int on_event(struct h2_event *ev)
   long news = sync_report(ev, VAR_ON_MASK, -1);
   if (news) {
     if (news != 3) show();
+    if (!var_get(VAR_ON)) timer_stop(TIMER_NIGHT);   // switched off some other way: no hour to wait for
+    return 1;
+  }
+
+  if (ev->source == H2_SRC_TIMER) {
+    if (ev->value == TIMER_NIGHT && var_get(VAR_ON)) night_light(0);
     return 1;
   }
 
