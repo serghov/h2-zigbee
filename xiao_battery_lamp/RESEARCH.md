@@ -754,13 +754,29 @@ Tests:
 
 ## Next steps
 
-1. Record taps and bumps on the assembled lamp, write the offline simulator of the tap detector and validate it against the marks, expose the remaining sensor parameters (timing windows, axis mask).
-2. Try on battery, by hand: the five-power-cycle erase and its blink pattern, the joined pattern, the 3-minute search window, the start-up settings and the power-on event.
-2. Tap settings as writable attributes; tune them with the lamp assembled. Decide between polled slap detection and the capacitive plate once the cost of polling is measured.
-3. Decide what the lamp takes from `common/` (safe mode, OTA image creation, rules).
-4. Add Zigbee (end-device library, colour-temperature light, OTA), join the bench ZHA network, test control and OTA while sleepy.
-5. Sleep, slap control, battery reporting and cutoff; measure standby current.
-6. One lamp onto the home network, with the user's go-ahead.
+(Rewritten 2026-12-26; the earlier list had been overtaken.)
+
+**Before lamp 1 goes onto the home network** (production: nothing there is changed without the user's go-ahead, step by step):
+1. User's decisions: which rule program the lamp carries at home (`lamp_tap_filter` as it is, or the plain `lamp_toggle` until the filter is tuned); what to do about USB detection (leave, hardware, drop).
+2. Home quirk: the home copy of `zha/h2_zigbee.py` is older (8 rule variables, no lamp). The repository version has to go to the home `/config/custom_zha_quirks/` and ZHA be reloaded, before the lamp joins, or the tap sensor switch, the USB sensor and the rule tools will not work. Check first that the newer file changes nothing for the H2 switches that are already there.
+3. Moving the lamp: remove it from the bench ZHA or use the erase gesture (which also removes the rule program), open joining at home, power the lamp up. Then load the rule program through the home Home Assistant (`rules_zha.py` with `HA_URL`/`HA_TOKEN`).
+4. Updates at home: the lamp's image has to be in the home `zigpy_ota` folder for an update to be offered. Start one only when the lamp is on the network and settled.
+5. Wall switches: the lamp is a sleepy end device and does not hear group or broadcast commands, so a switch's rule program has to address it directly. Which switch, and what it should do, is the user's to say; the program is not written.
+
+**After that, over Zigbee:**
+- Tune the tap filter from snapshots (switch them on again after every restart; `tools/snapshot_fetch.sh` collects them). Consider a double tap as the "on" gesture: desk and floor shocks pass the ringing filter.
+- The offline simulator of the filter against the recordings, if tuning by snapshots is not enough.
+
+**Open in the firmware, none blocking:**
+- Why the download of `0x12` stopped at 99.84 % (the lamp now recovers from it).
+- No shutdown below the low-battery cutoff (idle draw goes on from an unprotected cell); the cutoff is measured under load and the wiring drops about 200 mV at full brightness.
+- The sensor rate can stay wrong if a program is replaced during a recording at another rate.
+- Two compiler warnings in the battery build (variables only the bench build uses).
+- The H2 dimmer and switch were last built from this tree before the last changes to `common/h2_rules.c` (`h2_rules_host_device_reads_only`, the watchdog feed under `H2_RULES_BUDGET_INSTRUCTIONS`); build them again before either is flashed from this branch.
+
+**Second lamp:** same wiring; flash bootloader and application over USB before closing, then everything else over Zigbee.
+
+**Repository:** nothing on `feature/xiao-battery-lamp` has been pushed. The photos show the user's hands and home; ask before pushing.
 
 ## Open questions
 
