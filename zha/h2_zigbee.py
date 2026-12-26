@@ -44,6 +44,65 @@ class HexBytes(t.LVBytes):
 def _attr(attr_id, attr_type, access="rw"):
     return ZCLAttributeDef(id=attr_id, type=attr_type, access=access, is_manufacturer_specific=True)
 
+def _engine_attrs():
+    """Attributes every h2-zigbee device has: rule engine and boot diagnostics."""
+    d = {
+        # Rule engine (common/h2_rules.h)
+        "rules_control": _attr(0xFFC0, t.uint32_t),
+        "rules_data": _attr(0xFFC1, HexBytes, "rw"),
+        "rules_info": _attr(0xFFC2, t.uint32_t, "r"),
+        "rules_fault": _attr(0xFFC3, t.uint32_t, "r"),
+        "rules_dropped": _attr(0xFFC4, t.uint32_t, "r"),
+        "rule_trigger": _attr(0xFFB0, t.uint32_t, "w"),
+        # Boot diagnostics, answered in safe mode too (common/h2_safe.h)
+        "boot_diag": _attr(0xFFF4, HexBytes, "r"),
+        # Bench builds only (common/h2_tap.h)
+        "tap_mode": _attr(0xFFF1, t.uint8_t),
+        "tap_pin": _attr(0xFFF5, t.uint32_t, "w"),
+    }
+    # Public rule variables. Only the ones the installed program declares public exist on
+    # the device.
+    for n in range(16):
+        d["rule_var_%d" % n] = _attr(0xFFA0 + n, t.int32s)
+    return d
+
+
+def _h2_attrs():
+    """Attributes of the H2 plates (dimmer and switches)."""
+    d = {
+        # Stock attributes the firmware implements
+        "flip_indicator_light": _attr(0x00F0, t.uint8_t),
+        "operation_mode": _attr(0x0200, t.uint8_t),
+        "led_indicator": _attr(0x0203, t.uint8_t),
+        # LED ownership bitmask (common/h2_led_ep.h)
+        "led_manual": _attr(0xFFD0, t.uint32_t),
+        # Wall-module link diagnostics (common/h2_relay.h)
+        "relay_link": _attr(0xFFC8, t.uint32_t, "r"),
+        "relay_event": _attr(0xFFC9, t.uint32_t, "r"),
+        "relay_recovery": _attr(0xFFCA, t.uint32_t, "r"),
+    }
+    # Scene slots (common/h2_scenes.h)
+    for n in range(8):
+        d["scene_slot_%d" % n] = _attr(0xFFE0 + n, t.uint32_t)
+    return d
+
+
+def _lamp_attrs():
+    """Attributes of the battery desk lamp (xiao_battery_lamp)."""
+    return {
+        # 1 = the motion sensor is on and a tap works, 0 = sensor off
+        "tap_sensor": _attr(0xFFD0, t.uint32_t),
+        # Recording of the motion sensor (zha/tap_capture.py)
+        "tap_capture_control": _attr(0xFFD1, t.uint32_t),
+        "tap_capture_data": _attr(0xFFD2, HexBytes, "r"),
+        "tap_capture_info": _attr(0xFFD3, t.uint32_t, "r"),
+        "tap_capture_uptime": _attr(0xFFD4, t.uint32_t, "r"),
+        # Cell voltage in mV (the standard attribute has 100 mV steps)
+        "lamp_battery_mv": _attr(0xFFD5, t.uint32_t, "r"),
+        # 1 = the XIAO's own USB socket is powered (no battery values then)
+        "lamp_usb_power": _attr(0xFFD6, t.uint32_t, "r"),
+    }
+
 
 def _is_demand_entity(entity):
     """The metering cluster's "instantaneous demand" sensor duplicates the power sensor."""
@@ -102,68 +161,15 @@ class H2Cluster(XiaomiAqaraE1Cluster):
         except AttributeError:
             pass   # the endpoint this report came from has no such local cluster
 
-    class AttributeDefs(BaseAttributeDefs):
-        # Stock attributes the firmware implements
-        flip_indicator_light = _attr(0x00F0, t.uint8_t)
-        operation_mode = _attr(0x0200, t.uint8_t)
-        led_indicator = _attr(0x0203, t.uint8_t)
-        # Rule engine (common/h2_rules.h)
-        rules_control = _attr(0xFFC0, t.uint32_t)
-        rules_data = _attr(0xFFC1, HexBytes, "rw")
-        rules_info = _attr(0xFFC2, t.uint32_t, "r")
-        rules_fault = _attr(0xFFC3, t.uint32_t, "r")
-        # LED ownership bitmask (common/h2_led_ep.h)
-        led_manual = _attr(0xFFD0, t.uint32_t)
-        # Public rule variables, trigger and limit counter (common/h2_rules.h). Only the
-        # variables the installed program declares public exist on the device.
-        # Battery lamp only: 1 = the motion sensor is on and a tap works, 0 = sensor off
-        tap_sensor = _attr(0xFFD0, t.uint32_t)
-        # Battery lamp only: recording of the motion sensor (zha/tap_capture.py)
-        tap_capture_control = _attr(0xFFD1, t.uint32_t)
-        tap_capture_data = _attr(0xFFD2, HexBytes, "r")
-        tap_capture_info = _attr(0xFFD3, t.uint32_t, "r")
-        tap_capture_uptime = _attr(0xFFD4, t.uint32_t, "r")
-        # Battery lamp only: cell voltage in mV (the standard attribute has 100 mV steps)
-        lamp_battery_mv = _attr(0xFFD5, t.uint32_t, "r")
-        # Battery lamp only: 1 = the XIAO's own USB socket is powered (no battery values then)
-        lamp_usb_power = _attr(0xFFD6, t.uint32_t, "r")
-        rule_var_0 = _attr(0xFFA0, t.int32s)
-        rule_var_1 = _attr(0xFFA1, t.int32s)
-        rule_var_2 = _attr(0xFFA2, t.int32s)
-        rule_var_3 = _attr(0xFFA3, t.int32s)
-        rule_var_4 = _attr(0xFFA4, t.int32s)
-        rule_var_5 = _attr(0xFFA5, t.int32s)
-        rule_var_6 = _attr(0xFFA6, t.int32s)
-        rule_var_7 = _attr(0xFFA7, t.int32s)
-        rule_var_8 = _attr(0xFFA8, t.int32s)
-        rule_var_9 = _attr(0xFFA9, t.int32s)
-        rule_var_10 = _attr(0xFFAA, t.int32s)
-        rule_var_11 = _attr(0xFFAB, t.int32s)
-        rule_var_12 = _attr(0xFFAC, t.int32s)
-        rule_var_13 = _attr(0xFFAD, t.int32s)
-        rule_var_14 = _attr(0xFFAE, t.int32s)
-        rule_var_15 = _attr(0xFFAF, t.int32s)
-        rule_trigger = _attr(0xFFB0, t.uint32_t, "w")
-        rules_dropped = _attr(0xFFC4, t.uint32_t, "r")
-        # Wall-module link diagnostics (common/h2_relay.h)
-        relay_link = _attr(0xFFC8, t.uint32_t, "r")
-        # Boot diagnostics, answered in safe mode too (common/h2_safe.h)
-        boot_diag = _attr(0xFFF4, HexBytes, "r")
-        relay_event = _attr(0xFFC9, t.uint32_t, "r")
-        relay_recovery = _attr(0xFFCA, t.uint32_t, "r")
-        # Bench builds only (common/h2_tap.h)
-        tap_mode = _attr(0xFFF1, t.uint8_t)
-        tap_pin = _attr(0xFFF5, t.uint32_t, "w")
-        # Scene slots (common/h2_scenes.h)
-        scene_slot_0 = _attr(0xFFE0, t.uint32_t)
-        scene_slot_1 = _attr(0xFFE1, t.uint32_t)
-        scene_slot_2 = _attr(0xFFE2, t.uint32_t)
-        scene_slot_3 = _attr(0xFFE3, t.uint32_t)
-        scene_slot_4 = _attr(0xFFE4, t.uint32_t)
-        scene_slot_5 = _attr(0xFFE5, t.uint32_t)
-        scene_slot_6 = _attr(0xFFE6, t.uint32_t)
-        scene_slot_7 = _attr(0xFFE7, t.uint32_t)
+    AttributeDefs = type("AttributeDefs", (BaseAttributeDefs,), {**_engine_attrs(), **_h2_attrs()})
 
+
+class LampCluster(H2Cluster):
+    """The same cluster on the battery desk lamp: the rule engine's attributes and the lamp's
+    own. The lamp reuses attribute numbers that mean something else on an H2 plate (0xFFD0),
+    so each kind of device gets its own list."""
+
+    AttributeDefs = type("AttributeDefs", (BaseAttributeDefs,), {**_engine_attrs(), **_lamp_attrs()})
 
 (
     # Dimmer
@@ -200,10 +206,10 @@ class H2Cluster(XiaomiAqaraE1Cluster):
     # Battery desk lamp (xiao_battery_lamp). ZHA handles the light without a quirk; this adds
     # the rule program and boot diagnostics attributes on the manufacturer cluster.
     QuirkBuilder("h2-zigbee", "xiao_battery_lamp")
-    .replaces(H2Cluster)
-    .switch("tap_sensor", H2Cluster.cluster_id, endpoint_id=1,
+    .replaces(LampCluster)
+    .switch("tap_sensor", LampCluster.cluster_id, endpoint_id=1,
             translation_key="tap_sensor", fallback_name="Tap sensor")
-    .binary_sensor("lamp_usb_power", H2Cluster.cluster_id, endpoint_id=1,
+    .binary_sensor("lamp_usb_power", LampCluster.cluster_id, endpoint_id=1,
                    translation_key="lamp_usb_power", fallback_name="USB power")
     .add_to_registry()
 )
