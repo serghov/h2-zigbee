@@ -3,8 +3,7 @@
 // battery desk lamp, which sleeps and never hears a group message.
 //
 //   upper button   toggles the room light (the relay)
-//   lower button   toggles the night light: on in warm light, off. Switched on from here
-//                  (or through the public variable) it goes off by itself after an hour.
+//   lower button   toggles the night light: on in warm light, off
 //
 //   upper LED      purple while the room light is on
 //   lower LED      purple while the night light is on
@@ -22,8 +21,9 @@
 #define LED_LOWER    1
 #define NIGHT_LEVEL  254              // brightness of the night light, 1..254
 #define NIGHT_MIREDS 555              // its colour: 555 = the lamp's warmest (amber LEDs only)
-#define NIGHT_MS     3600000          // it switches itself off after this long (60 minutes, the
-                                      // longest a timer runs); 0 = stays on
+#define NIGHT_MS     0                // switch it off again after this many ms (up to 3600000, an
+                                      // hour); 0 = stays on. The battery lamp's own program
+                                      // (lamp_tap_filter.c) switches it off by itself, so 0 here.
 #define TIMER_NIGHT  0
 #define VAR_ON       0                // public: 1 while the night light is on
 #define VAR_ON_MASK  1                // one bit per lamp that is on
