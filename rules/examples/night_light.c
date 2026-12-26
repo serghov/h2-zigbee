@@ -11,7 +11,9 @@
 // The switch follows the lamp: a tap on the lamp or a change made in the hub shows on the
 // lower LED, and the next press does the opposite of what the lamp is doing.
 // Public variable 0 is 1 while the night light is on; writing it switches the lamp.
-// Needs firmware 0x8E or later (bound devices).
+// Only lamps the hub has bound this switch to count. A lamp that merely reports here (an
+// earlier program on this switch may have asked it to) is left alone.
+// Needs firmware 0x93 or later (bound devices are marked as such).
 #include "../lib/sync.h"
 #include "../lib/each.h"
 
@@ -23,7 +25,7 @@
 #define NIGHT_MIREDS 555              // its colour: 555 = the lamp's warmest (amber LEDs only)
 #define NIGHT_MS     0                // switch it off again after this many ms (up to 3600000, an
                                       // hour); 0 = stays on. The battery lamp's own program
-                                      // (lamp_tap_filter.c) switches it off by itself, so 0 here.
+                                      // (lamp_night.c) switches it off by itself, so 0 here.
 #define TIMER_NIGHT  0
 #define VAR_ON       0                // public: 1 while the night light is on
 #define VAR_ON_MASK  1                // one bit per lamp that is on
@@ -76,10 +78,17 @@ int on_event(struct h2_event *ev)
   }
 
   // The lamp appeared (it is asked for its state and to report here), reported, or went away.
-  each_track(ev, VAR_KNOWN);
-  if (H2_IS_REMOTE(ev->source) && ev->type == H2_EV_FOUND) {
-    unsigned char attr[2] = { ATTR_ON_OFF & 0xFF, ATTR_ON_OFF >> 8 };
-    zcl_send(H2_TO_DEVICE(ev->source - H2_SRC_REMOTE(0)), CL_ON_OFF, H2_ZCL_GENERAL | 0x00, attr, 2);
+  if (H2_IS_REMOTE(ev->source)) {
+    long bit = 1 << (ev->source - H2_SRC_REMOTE(0));
+    if (ev->type == H2_EV_FOUND && ev->value == 1) {       // bound by the hub: one of ours
+      unsigned char attr[2] = { ATTR_ON_OFF & 0xFF, ATTR_ON_OFF >> 8 };
+      var_set(VAR_KNOWN, var_get(VAR_KNOWN) | bit);
+      zcl_send(H2_TO_DEVICE(ev->source - H2_SRC_REMOTE(0)), CL_ON_OFF, H2_ZCL_GENERAL | 0x00, attr, 2);
+    } else if (!(var_get(VAR_KNOWN) & bit)) {
+      return 1;                                            // some other device: not a night light
+    } else if (ev->type == H2_EV_LOST) {
+      var_set(VAR_KNOWN, var_get(VAR_KNOWN) & ~bit);
+    }
   }
   long news = sync_report(ev, VAR_ON_MASK, -1);
   if (news) {

@@ -16,6 +16,7 @@
 #include "h2_led_ep.h"
 #endif
 
+#define NVM3_KEY_BIND_HUB     0x023F       // long address of the hub the bindings belong to
 #define NVM3_KEY_RULES_HDR    0x0240
 #define NVM3_KEY_RULES_DATA   0x0241       // .. 0x0241 + chunks
 #define CHUNK_BYTES           192
@@ -607,7 +608,8 @@ static void remote_handler(sl_zigbee_af_event_t *event)
     if (found_mask & (1u << p)) {
       found_mask &= (uint8_t)~(1u << p);
       if (peer_used[p]) {
-        (void)run_event((uint8_t)(H2_RULES_SRC_REMOTE0 + p), H2_RULES_EV_FOUND, 0, 0, 0, true);
+        // value 1: the hub bound this device to us; 0: it was heard reporting
+        (void)run_event((uint8_t)(H2_RULES_SRC_REMOTE0 + p), H2_RULES_EV_FOUND, peer_bound[p] ? 1 : 0, 0, 0, true);
         sl_zigbee_af_event_set_active(&remote_event);  // values on the next pass
         return;
       }
@@ -996,6 +998,57 @@ static uint32_t bindings_count(void)
   return ((uint32_t)SL_ZIGBEE_BINDING_TABLE_SIZE << 24) | ((uint32_t)hub << 16) | ((uint32_t)others << 8) | groups;
 }
 
+// Bindings to a hub belong to that hub's network: on another one they point at a device
+// that is not there, and nothing ever removes them (an Office switch carried 22 entries for
+// the bench dongle, which left no room for a new one). So when the device finds itself
+// under a different hub than the one it last saw, the entries to the OLD hub are removed.
+// Nothing else is touched: whatever this goes by being late or wrong, it cannot remove an
+// entry of the present network. Call whenever the network comes up, in safe mode too.
+static bool hub_known(const uint8_t *eui)
+{
+  static const uint8_t none[8] = { 0 };
+  uint8_t unset[8];
+  memset(unset, 0xFF, sizeof(unset));
+  return memcmp(eui, none, 8) != 0 && memcmp(eui, unset, 8) != 0;
+}
+
+void h2_rules_network_up(void)
+{
+  sl_zigbee_current_security_state_t sec;
+  if (sl_zigbee_get_current_security_state(&sec) != SL_STATUS_OK
+      || !hub_known(sec.trustCenterLongAddress)) return;               // not known yet
+  uint8_t last[8];
+  bool have = nvm3_readData(nvm3_defaultHandle, NVM3_KEY_BIND_HUB, last, sizeof(last)) == ECODE_NVM3_OK;
+  if (have && memcmp(last, sec.trustCenterLongAddress, 8) == 0) return;
+  if (have && hub_known(last)) {
+    for (uint8_t i = 0; i < SL_ZIGBEE_BINDING_TABLE_SIZE; i++) {
+      sl_zigbee_binding_table_entry_t e;
+      if (sl_zigbee_get_binding(i, &e) == SL_STATUS_OK && e.type == SL_ZIGBEE_UNICAST_BINDING
+          && memcmp(e.identifier, last, 8) == 0) {
+        (void)sl_zigbee_delete_binding(i);
+      }
+    }
+    sl_zigbee_app_debug_println("Rules: a different hub, bindings to the old one removed");
+  }
+  (void)nvm3_writeData(nvm3_defaultHandle, NVM3_KEY_BIND_HUB, sec.trustCenterLongAddress, 8);
+}
+
+// Remove one entry (written to BINDINGS as 0xDE000000 | index). An entry to the hub of this
+// network is never removed this way: the hub has its own unbind for those.
+static bool binding_delete(uint8_t index)
+{
+  sl_zigbee_binding_table_entry_t e;
+  sl_zigbee_current_security_state_t sec;
+  if (index >= SL_ZIGBEE_BINDING_TABLE_SIZE || sl_zigbee_get_binding(index, &e) != SL_STATUS_OK
+      || e.type == SL_ZIGBEE_UNUSED_BINDING
+      || sl_zigbee_get_current_security_state(&sec) != SL_STATUS_OK
+      || !hub_known(sec.trustCenterLongAddress)          // cannot tell the hub's entries apart: remove nothing
+      || (e.type == SL_ZIGBEE_UNICAST_BINDING && memcmp(e.identifier, sec.trustCenterLongAddress, 8) == 0)) {
+    return false;
+  }
+  return sl_zigbee_delete_binding(index) == SL_STATUS_OK;
+}
+
 // One entry, chosen by writing its index to BINDINGS: two numbers.
 static uint32_t binding_entry(bool second)
 {
@@ -1321,8 +1374,11 @@ bool h2_rules_attr_write(uint16_t attr_id, uint8_t zcl_type, const uint8_t *data
   if (attr_id == H2_RULES_ATTR_INFO || attr_id == H2_RULES_ATTR_FAULT
       || attr_id == H2_RULES_ATTR_DROPPED || attr_id == H2_RULES_ATTR_BINDING
       || attr_id == H2_RULES_ATTR_BINDING + 1) return true;   // read only
-  if (attr_id == H2_RULES_ATTR_BINDINGS) {              // which entry BINDING shows
-    if (length >= 1) {
+  if (attr_id == H2_RULES_ATTR_BINDINGS) {              // which entry BINDING shows, or remove one
+    if (zcl_type != 0x23 || length < 4) return true;                  // a 32-bit number, nothing else
+    if (data[3] == 0xDE && data[2] == 0 && data[1] == 0) {
+      *ok = binding_delete(data[0]);
+    } else if (data[3] == 0 && data[2] == 0 && data[1] == 0) {
       binding_cursor = data[0];
       *ok = true;
     }

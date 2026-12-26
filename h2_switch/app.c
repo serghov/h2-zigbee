@@ -32,7 +32,7 @@
 #include "em_gpio.h"
 #include "pin_config.h"
 
-#define H2_FIRMWARE_VERSION  0x00000091  // increment for each OTA release
+#define H2_FIRMWARE_VERSION  0x00000093  // increment for each OTA release
 #define H2_IMAGE_TYPE_ID     0xEDCF      // unique per product variant
 
 #define CONTROL_ENDPOINT          11
@@ -944,6 +944,7 @@ void sl_zigbee_af_stack_status_cb(sl_status_t status)
   if (h2_safe_mode_active()) {
     // Safe mode: keep only what OTA needs.
     if (status == SL_STATUS_NETWORK_UP) {
+      h2_rules_network_up();           // a device joined to another hub in safe mode is seen too
       sl_zigbee_af_ota_client_start_cb();
     }
     return;
@@ -951,6 +952,7 @@ void sl_zigbee_af_stack_status_cb(sl_status_t status)
 
   if (status == SL_STATUS_NETWORK_UP) {
     sl_zigbee_app_debug_println("Network UP");
+    h2_rules_network_up();
     // Start OTA client immediately (no random delay)
     sl_zigbee_af_ota_client_start_cb();
     // Start measurement polling

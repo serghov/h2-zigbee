@@ -61,8 +61,10 @@ struct h2_event {
 #define H2_EV_TRIGGER      13         // source H2_SRC_SYSTEM: a trigger arrived; value = its number
 #define H2_EV_REPORT       14         // source H2_SRC_REMOTE(n): that device's attribute
                                       // ev->cluster / ev->attr now has the value ev->value
-#define H2_EV_FOUND        16         // source H2_SRC_REMOTE(n): that device was heard for the
-                                      // first time (it answered a read, or reported)
+#define H2_EV_FOUND        16         // source H2_SRC_REMOTE(n): that device is known from now on.
+                                      // value 0: it was heard (answered a read, or reported);
+                                      // value 1: the hub bound this switch to it (firmware
+                                      // 0x93 / 0x6F or later; 0 before that)
 #define H2_EV_POWER        18         // battery lamp only. source H2_SRC_SYSTEM: the lamp was switched on at its
                                       // supply; value = 1 if the light was on when it lost power. Return 1 after
                                       // setting the light yourself; with 0 the Zigbee start-up settings apply.

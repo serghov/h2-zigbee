@@ -64,6 +64,9 @@
 
 // Call once from sl_zigbee_af_main_init_cb(). Pass true in safe mode: rules stay off.
 void h2_rules_init(bool safe_mode);
+// Call when the network comes up, in safe mode too: if the hub is not the one the device
+// last saw, the bindings to that old hub are removed (they are of no use on this network).
+void h2_rules_network_up(void);
 
 // A relay changed state and the program did not do it: tell the program (H2_RULES_EV_RELAY).
 // False if it could not be queued; say it again later.
@@ -133,7 +136,9 @@ void h2_rules_print_info(void);
 #define H2_RULES_ATTR_DROPPED   0xFFC4
 // BINDINGS uint32, read: the binding table. (size << 24) | (unicast entries to the hub << 16)
 //          | (unicast entries to other devices << 8) | group entries. Write: the index of
-//          the entry the next two attributes show.
+//          the entry the next two attributes show; or 0xDE000000 | index to remove that
+//          entry (refused for an entry to this network's hub, and while the hub's address
+//          is not known).
 // BINDING  uint32, read: (local endpoint << 24) | (remote endpoint << 16) | cluster.
 // +1       uint32, read: (type << 24) | the low three bytes of the long address (or the
 //          group number). Type 0 = unused, 1 = unicast, 3 = group. 0xFFFFFFFF = no such entry.

@@ -1,5 +1,5 @@
 """Upload a compiled rule program through ZHA (runs inside the Home Assistant container).
-usage: rules_zha.py <ieee> info | erase | load <file.bpf> | download <file.bpf> | bindings | wall 0|1   (wall: both relays in one message, a trial)
+usage: rules_zha.py <ieee> info | erase | load <file.bpf> | download <file.bpf> | bindings | unbind <first> <last> <address tail> | wall 0|1   (wall: both relays in one message, a trial)
 Needs the h2-zigbee quirk (attributes rules_control/rules_data/rules_info/rules_fault)."""
 import asyncio, aiohttp, json, os, sys, time
 # HA_URL / HA_TOKEN in the environment select another Home Assistant than the local one.
@@ -104,6 +104,33 @@ async def main():
                 to = ('group 0x%04x' % (y & 0xFFFF)) if (y >> 24) == 3 else \
                      ('..:%02x:%02x:%02x endpoint %d' % ((y >> 16) & 0xFF, (y >> 8) & 0xFF, y & 0xFF, (x >> 16) & 0xFF))
                 print('%2d  from endpoint %3d  cluster 0x%04x  to %s %s' % (i, x >> 24, x & 0xFFFF, kind, to))
+        elif mode == 'unbind':
+            # Remove the entries first..last that point at the device whose long address ends in
+            # <tail> (six hex digits, as "bindings" prints them). Never one to this network's hub.
+            b = await read(0xFFC5)
+            if b is None:
+                sys.exit('this firmware does not show its binding table')
+            first, last, tail = int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5].replace(':', ''), 16)
+            if not 0 <= first <= last < (b >> 24):
+                sys.exit('the table has entries 0..%d' % ((b >> 24) - 1))
+            devs = (await call({'type': 'zha/devices'}))['result']
+            hub = [d['ieee'] for d in devs if d.get('nwk') == 0][0]
+            hub_tail = int(''.join(hub.split(':')[-3:]), 16)
+            for i in range(first, last + 1):
+                if not await write(0xFFC5, i):
+                    sys.exit('could not select entry %d' % i)
+                x, y = await read(0xFFC6), await read(0xFFC7)
+                if x is None or y is None or y == 0xFFFFFFFF or (y >> 24) == 0:
+                    print('%2d  empty, skipped' % i); continue
+                if (y >> 24) == 1 and (y & 0xFFFFFF) == hub_tail:
+                    print('%2d  points at the hub of this network: NOT removed' % i); continue
+                if (y >> 24) != 1 or (y & 0xFFFFFF) != tail:
+                    print('%2d  is not an entry to ..%06x: left alone' % (i, tail)); continue
+                await write(0xFFC5, 0xDE000000 | i)
+                await write(0xFFC5, i)                    # look again: is it gone?
+                after = await read(0xFFC7)
+                ok = after is not None and after != 0xFFFFFFFF and (after >> 24) == 0
+                print('%2d  from endpoint %3d cluster 0x%04x to ..%06x: %s' % (i, x >> 24, x & 0xFFFF, y & 0xFFFFFF, 'removed' if ok else 'REFUSED'))
         elif mode == 'wall':
             print('wall:', 'ok' if await write(CONTROL, (4 << 24) | int(sys.argv[3])) else 'FAILED'); await show()
         elif mode == 'erase':
