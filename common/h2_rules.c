@@ -118,6 +118,16 @@ static bool     peer_bound[PEERS];
 #else
 #define BOUND_PEERS        0
 #endif
+// Short addresses of bound devices, as the network answered them. The stack forgets them at
+// every restart and does not keep an answer for long, so they are kept here: across program
+// loads, until the next restart. A device that rejoins under a new address announces it.
+#define BOUND_ADDRS        PEERS
+static struct {
+  uint8_t  eui[8];
+  uint16_t node;
+  bool     used;
+} bound_addr[BOUND_ADDRS];
+static uint8_t bound_addr_next;
 #define BOUND_SCAN_MS      30000
 #define BOUND_FIRST_MS     1500        // after the program's start-up event
 static sl_zigbee_af_event_t bound_event;
@@ -125,16 +135,22 @@ static sl_zigbee_af_event_t bound_event;
 // Binding on request of the program (helper report_here): a device is asked to report a
 // cluster to this one from then on (a ZDO bind), so nobody has to set up bindings on the
 // hub. The firmware does the mechanics: it finds the device's long address first, then
-// sends the request. Asking again for a binding that exists is harmless.
+// sends the request. A request can be lost, and a device can forget its bindings in a
+// reset, so the requests are repeated every hour for as long as the device is known. A
+// device that has the binding already keeps the one it has (measured on the battery lamp:
+// six identical requests, one entry).
+#define BIND_REPEAT_MS        (60UL * 60UL * 1000UL)
 #define BIND_CLUSTERS         4
 #define BIND_STEP_MS          300
 #define BIND_ADDRESS_TRIES    5
 static struct {
   uint8_t  eui[8];
   bool     have_eui;
-  uint16_t cluster[BIND_CLUSTERS];     // clusters still to be bound
-  uint8_t  wanted;                     // how many of them
+  uint16_t cluster[BIND_CLUSTERS];     // clusters the program asked for
+  uint8_t  count;                      // how many of them
+  uint8_t  wanted;                     // how many are still to be sent in this round
   uint8_t  tries;
+  uint32_t asked_at;                   // when this round was started
 } peer_bind[PEERS];
 static sl_zigbee_af_event_t bind_event;
 static struct {
@@ -293,11 +309,14 @@ static uint64_t helper(h2_bpf_vm_t *m, uint32_t id, const uint64_t a[5], bool *o
     case 18: { // report_here(device, cluster): ask that device to report the cluster to us
       uint8_t p = (uint8_t)a[0];
       if (a[0] >= PEERS || !peer_used[p]) return (uint64_t)-1;
-      for (uint8_t i = 0; i < peer_bind[p].wanted; i++) {
-        if (peer_bind[p].cluster[i] == (uint16_t)a[1]) return 0;   // already queued
+      for (uint8_t i = 0; i < peer_bind[p].count; i++) {
+        if (peer_bind[p].cluster[i] == (uint16_t)a[1]) return 0;   // already asked for
       }
-      if (peer_bind[p].wanted >= BIND_CLUSTERS) return (uint64_t)-1;
-      peer_bind[p].cluster[peer_bind[p].wanted++] = (uint16_t)a[1];
+      if (peer_bind[p].count >= BIND_CLUSTERS) return (uint64_t)-1;
+      peer_bind[p].cluster[peer_bind[p].count++] = (uint16_t)a[1];
+      peer_bind[p].wanted = peer_bind[p].count;                    // a new round with all of them
+      peer_bind[p].tries = 0;
+      peer_bind[p].asked_at = halCommonGetInt32uMillisecondTick();
       if (!sl_zigbee_af_event_is_scheduled(&bind_event)) {
         sl_zigbee_af_event_set_delay_ms(&bind_event, BIND_STEP_MS);
       }
@@ -657,10 +676,54 @@ static void peer_age_handler(sl_zigbee_af_event_t *event)
   bool any = false;
   for (uint8_t p = 0; p < PEERS; p++) {
     if (!peer_used[p]) continue;
-    if (!peer_bound[p] && now - peer_heard[p] >= PEER_SILENT_MS) peer_drop(p);
-    else any = true;
+    if (!peer_bound[p] && now - peer_heard[p] >= PEER_SILENT_MS) {
+      peer_drop(p);
+      continue;
+    }
+    any = true;
+    if (peer_bind[p].count && !peer_bind[p].wanted && now - peer_bind[p].asked_at >= BIND_REPEAT_MS) {
+      peer_bind[p].wanted = peer_bind[p].count;
+      peer_bind[p].tries = 0;
+      peer_bind[p].asked_at = now;
+      if (!sl_zigbee_af_event_is_scheduled(&bind_event)) {
+        sl_zigbee_af_event_set_delay_ms(&bind_event, BIND_STEP_MS);
+      }
+    }
   }
   if (any) sl_zigbee_af_event_set_delay_ms(&peer_age_event, PEER_AGE_CHECK_MS);
+}
+
+static void bound_addr_note(const uint8_t *eui, uint16_t node)
+{
+  uint8_t k;
+  for (k = 0; k < BOUND_ADDRS; k++) {
+    if (bound_addr[k].used && memcmp(bound_addr[k].eui, eui, 8) == 0) break;
+  }
+  if (k == BOUND_ADDRS) {
+    k = bound_addr_next;
+    bound_addr_next = (uint8_t)((bound_addr_next + 1) % BOUND_ADDRS);
+    memcpy(bound_addr[k].eui, eui, 8);
+    bound_addr[k].used = true;
+  }
+  bound_addr[k].node = node;
+}
+
+static bool bound_addr_find(const uint8_t *eui, uint16_t *node)
+{
+  for (uint8_t k = 0; k < BOUND_ADDRS; k++) {
+    if (bound_addr[k].used && memcmp(bound_addr[k].eui, eui, 8) == 0) {
+      *node = bound_addr[k].node;
+      return true;
+    }
+  }
+  return false;
+}
+
+// Is this one of our bindings to a device (from the control endpoint, not to the hub)?
+static bool bound_entry(uint8_t i, sl_zigbee_binding_table_entry_t *e, const uint8_t *hub)
+{
+  return sl_zigbee_get_binding(i, e) == SL_STATUS_OK && e->type == SL_ZIGBEE_UNICAST_BINDING
+         && e->local == h2_rules_host_source_endpoint() && memcmp(e->identifier, hub, 8) != 0;
 }
 
 // Look through the binding table for devices the hub bound this one to (see peer_bound).
@@ -671,26 +734,41 @@ static void bound_handler(sl_zigbee_af_event_t *event)
   sl_zigbee_af_event_set_delay_ms(&bound_event, BOUND_SCAN_MS);
   if (sl_zigbee_af_network_state() != SL_ZIGBEE_JOINED_NETWORK) return;
 
-  uint8_t local = h2_rules_host_source_endpoint();
+  sl_zigbee_current_security_state_t sec;
+  if (sl_zigbee_get_current_security_state(&sec) != SL_STATUS_OK) return;   // for the hub's address
   bool still[PEERS] = { false };
+  static uint16_t unresolved_looks;                  // looks in a row with a device not found
+  bool unresolved = false;
+  uint8_t asked[2][8], asked_count = 0;
   for (uint8_t i = 0; i < SL_ZIGBEE_BINDING_TABLE_SIZE; i++) {
     sl_zigbee_binding_table_entry_t e;
-    if (sl_zigbee_get_binding(i, &e) != SL_STATUS_OK
-        || e.type != SL_ZIGBEE_UNICAST_BINDING || e.local != local) {
-      continue;
-    }
+    if (!bound_entry(i, &e, sec.trustCenterLongAddress)) continue;
     uint8_t p;
     for (p = 0; p < PEERS; p++) {                    // one entry per cluster: the device once
       if (peer_used[p] && peer_bind[p].have_eui && memcmp(peer_bind[p].eui, e.identifier, 8) == 0) break;
     }
-    sl_802154_short_addr_t node;
-    if (sl_zigbee_lookup_node_id_by_eui64(e.identifier, &node) != SL_STATUS_OK) {
-      // Not in the address tables yet: ask the network; the next look will find it.
-      if (p == PEERS) (void)sl_zigbee_network_address_request(e.identifier, false, 0);
-      else still[p] = true;
+    sl_802154_short_addr_t node = 0xFFFF;
+    if (!bound_addr_find(e.identifier, &node)
+        && sl_zigbee_lookup_node_id_by_eui64(e.identifier, &node) != SL_STATUS_OK) {
+      // Address not known: ask the network; the answer (see the ZDO callback) starts the
+      // next look. Two devices per look at most, on the first three looks and then every
+      // ten minutes, so a device that is gone does not cost a broadcast every half minute.
+      if (p != PEERS) {
+        still[p] = true;                             // known already: keep it as it is
+      } else if (unresolved_looks < 3 || unresolved_looks % 20 == 0) {
+        uint8_t k;
+        for (k = 0; k < asked_count; k++) {          // one entry per cluster: ask once
+          if (memcmp(asked[k], e.identifier, 8) == 0) break;
+        }
+        if (k == asked_count && asked_count < 2) {
+          memcpy(asked[asked_count++], e.identifier, 8);
+          (void)sl_zigbee_network_address_request(e.identifier, false, 0);
+        }
+      }
+      unresolved = true;
       continue;
     }
-    if (node == 0x0000) continue;                    // the hub itself
+    if (node == 0x0000 || node >= 0xFFF8) continue;
     if (p == PEERS) {
       for (p = 0; p < PEERS; p++) {                  // heard before, by its short address only?
         if (peer_used[p] && peer_node[p] == node) break;
@@ -700,11 +778,9 @@ static void bound_handler(sl_zigbee_af_event_t *event)
       for (p = 0; p < PEERS; p++) {
         if (!peer_used[p]) break;
       }
-      if (p == PEERS) {                              // table full
-        stat_dropped++;
-        continue;
-      }
+      if (p == PEERS) continue;                      // table full
       peer_used[p] = true;
+      peer_heard[p] = halCommonGetInt32uMillisecondTick();
       peer_endpoint[p] = e.remote;
       memset(&peer_bind[p], 0, sizeof(peer_bind[p]));
       memset(remote_slot[p], 0, sizeof(remote_slot[p]));
@@ -718,12 +794,18 @@ static void bound_handler(sl_zigbee_af_event_t *event)
     peer_node[p] = node;                             // also when it came back under a new address
     memcpy(peer_bind[p].eui, e.identifier, 8);
     peer_bind[p].have_eui = true;
-    peer_heard[p] = halCommonGetInt32uMillisecondTick();
     peer_bound[p] = true;
     still[p] = true;
+    for (uint8_t q = 0; q < PEERS; q++) {            // heard under the new address meanwhile:
+      if (q != p && peer_used[q] && peer_node[q] == node) peer_drop(q);   // one device, one entry
+    }
   }
-  for (uint8_t p = 0; p < PEERS; p++) {              // binding removed: an ordinary device again
-    if (peer_bound[p] && !still[p]) peer_bound[p] = false;
+  unresolved_looks = unresolved ? (uint16_t)(unresolved_looks + 1) : 0;
+  for (uint8_t p = 0; p < PEERS; p++) {              // binding removed: an ordinary device again,
+    if (peer_bound[p] && !still[p]) {                // with the usual hour to make itself heard
+      peer_bound[p] = false;
+      peer_heard[p] = halCommonGetInt32uMillisecondTick();
+    }
   }
 }
 
@@ -769,6 +851,27 @@ static void bind_handler(sl_zigbee_af_event_t *event)
 bool sl_zigbee_af_pre_zdo_message_received_cb(sl_802154_short_addr_t node, sl_zigbee_aps_frame_t *aps,
                                               uint8_t *message, uint16_t length)
 {
+  if (BOUND_PEERS && active
+      && ((aps->clusterId == 0x8000 && length >= 12 && message[1] == 0x00)   // NWK_addr_rsp, success
+          || (aps->clusterId == 0x0013 && length >= 11))) {                 // Device_annce
+    // The short address of a device this one is bound to: the answer to the question
+    // bound_handler asked, or the device announcing itself after a rejoin.
+    bool answer = aps->clusterId == 0x8000;
+    const uint8_t *eui = &message[answer ? 2 : 3];
+    uint16_t about = answer ? (uint16_t)(message[10] | ((uint16_t)message[11] << 8))
+                            : (uint16_t)(message[1] | ((uint16_t)message[2] << 8));
+    sl_zigbee_current_security_state_t sec;
+    if (sl_zigbee_get_current_security_state(&sec) == SL_STATUS_OK) {
+      for (uint8_t i = 0; i < SL_ZIGBEE_BINDING_TABLE_SIZE; i++) {
+        sl_zigbee_binding_table_entry_t e;
+        if (bound_entry(i, &e, sec.trustCenterLongAddress) && memcmp(e.identifier, eui, 8) == 0) {
+          bound_addr_note(eui, about);
+          sl_zigbee_af_event_set_delay_ms(&bound_event, 500);
+          break;
+        }
+      }
+    }
+  }
   if (aps->clusterId == 0x8001 && length >= 12 && message[1] == 0x00) {   // IEEE_addr_rsp, success
     // Only the answer we asked for: from the device itself, about itself, while a request
     // to it is outstanding.

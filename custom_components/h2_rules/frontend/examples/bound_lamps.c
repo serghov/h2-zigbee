@@ -30,6 +30,8 @@ static __attribute__((noinline)) void show(void)
 
 // The program takes its own command as the new state straight away; the lamps' reports
 // correct it afterwards. So the button still alternates when a lamp cannot report here.
+// Two limits: a command that is lost leaves the state wrong until the lamp next changes
+// (one press then does nothing), and a write from the hub reaches four lamps at most.
 static __attribute__((noinline)) void lamps(long on)
 {
   long known = var_get(VAR_KNOWN);
@@ -49,6 +51,12 @@ int on_event(struct h2_event *ev)
 
   // A lamp appeared (it is asked to report here), reported, or went away.
   each_track(ev, VAR_KNOWN);
+  if (H2_IS_REMOTE(ev->source) && ev->type == H2_EV_FOUND) {
+    // Ask it for its state now: a lamp that is already on would otherwise count as off
+    // until it changes.
+    unsigned char attr[2] = { ATTR_ON_OFF & 0xFF, ATTR_ON_OFF >> 8 };
+    zcl_send(H2_TO_DEVICE(ev->source - H2_SRC_REMOTE(0)), CL_ON_OFF, H2_ZCL_GENERAL | 0x00, attr, 2);
+  }
   long news = sync_report(ev, VAR_ON_MASK, -1);
   if (news) {
     if (news != 3) show();
