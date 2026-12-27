@@ -800,6 +800,14 @@ static void bound_handler(sl_zigbee_af_event_t *event)
     peer_node[p] = node;                             // also when it came back under a new address
     memcpy(peer_bind[p].eui, e.identifier, 8);
     peer_bind[p].have_eui = true;
+    if (!peer_bound[p] && !(found_mask & (1u << p))) {
+      // Known already as a device that was heard, and now bound: the program is told
+      // again, this time as a bound device, and gets its values afresh (it may have
+      // ignored them while the device was a stranger).
+      found_mask |= (uint8_t)(1u << p);
+      memset(remote_slot[p], 0, sizeof(remote_slot[p]));
+      if (!sl_zigbee_af_event_is_scheduled(&remote_event)) sl_zigbee_af_event_set_active(&remote_event);
+    }
     peer_bound[p] = true;
     still[p] = true;
     for (uint8_t q = 0; q < PEERS; q++) {            // heard under the new address meanwhile:
