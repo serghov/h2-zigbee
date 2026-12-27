@@ -807,12 +807,9 @@ static void bound_handler(sl_zigbee_af_event_t *event)
     }
   }
   unresolved_looks = unresolved ? (uint16_t)(unresolved_looks + 1) : 0;
-  for (uint8_t p = 0; p < PEERS; p++) {              // binding removed: an ordinary device again,
-    if (peer_bound[p] && !still[p]) {                // with the usual hour to make itself heard
-      peer_bound[p] = false;
-      peer_heard[p] = halCommonGetInt32uMillisecondTick();
-    }
-  }
+  for (uint8_t p = 0; p < PEERS; p++) {              // binding removed: the program is told the
+    if (peer_bound[p] && !still[p]) peer_drop(p);    // device is gone. If it still reports here
+  }                                                  // it comes back as a device that was heard.
 }
 
 // One step of self-binding per pass: find the device's long address, then send one bind
