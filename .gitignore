@@ -21,3 +21,6 @@ __pycache__/
 
 # Lamp: the bootloader is generated from ../bootloader for the lamp's chip (build.sh gen bootloader)
 xiao_battery_lamp/bootloader/
+
+# Photos of the lamp build: kept locally, not published
+xiao_battery_lamp/pics/
